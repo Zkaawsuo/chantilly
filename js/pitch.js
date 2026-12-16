@@ -155,7 +155,7 @@ export class PitchTracker {
     this.pending = null;
     this.pendingCount = 0;
     this.hist.push(m);
-    if (this.hist.length > 5) this.hist.shift();
+    if (this.hist.length > 3) this.hist.shift();
     const sm = this.hist.length >= 3 ? median(this.hist) : m;
     this.last = sm;
     this.lastAge = 0;

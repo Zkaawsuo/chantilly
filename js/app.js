@@ -13,6 +13,7 @@ const nn = m => noteName(m).fr;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const S = {
+  adj: (() => { try { return +localStorage.getItem('chantilly.adj') || 0; } catch { return 0; } })(),
   headphones: (() => { try { return localStorage.getItem('chantilly.hp') === '1'; } catch { return false; } })(),
   low: null, high: null, notes: [], melody: null, mel: null, wav: null
 };
@@ -399,13 +400,17 @@ screens.pitch = async id => {
 };
 
 // ---------- Mélodie ----------
+const adjTxt = () => (S.adj >= 0 ? '+' : '−') + Math.abs(Math.round(S.adj * 1000)) + ' ms';
 screens.melodyIntro = () => {
   S.mel = buildMelody(S.low, S.high, 92);
   show(0.66, `
     <div class="center">${mascotHTML('party', 'md')}<p class="kicker">Dernière épreuve</p><h2>Frère Jacques, version karaoké</h2>
     <p class="sub">Les notes défilent vers la ligne. Chante chaque syllabe quand elle passe, et garde la balle sur la note. C'est calé sur ta tessiture, à partir de ${nn(S.mel.tonic)}.</p></div>
+    ${S.headphones ? `<div class="card adj"><span>Décalage écouteurs</span><button class="btn small ghost" id="am" aria-label="Moins">−</button><b id="av">${adjTxt()}</b><button class="btn small ghost" id="ap" aria-label="Plus">+</button><small>Si les notes te semblent arriver trop tard, augmente ; trop tôt, diminue.</small></div>` : ''}
     <div class="card"><b>1.</b> Tu écoutes une fois.<br><b>2.</b> Tu chantes. ${S.headphones ? 'Tu entendras la mélodie dans tes écouteurs.' : 'Sans écouteurs, seul le métronome joue pour que je n\'entende que toi.'}</div>`,
     `<button class="btn primary" id="listen">${ICON.speaker} Écouter d'abord</button><button class="btn ghost" id="skip">Je la connais, je chante</button>`);
+  const bump = d => { S.adj = Math.max(-0.2, Math.min(0.4, Math.round((S.adj + d) * 100) / 100)); try { localStorage.setItem('chantilly.adj', S.adj); } catch {} $('#av').textContent = adjTxt(); };
+  on('#am', () => bump(-0.05), 'tap'); on('#ap', () => bump(0.05), 'tap');
   on('#listen', () => go('melody', 'preview'));
   on('#skip', () => go('melody', 'sing'));
 };
@@ -441,14 +446,16 @@ screens.melody = async (id, mode) => {
   cleanups.push(liveMascot(sing ? 'happy' : 'listen'));
   const off = audio.onPitch(p => { if (sing && p.t >= T0 - 0.2) frames.push({ t: p.t - T0, midi: p.midi }); });
   cleanups.push(off);
-  const lag = S.headphones ? Math.min(0.3, (audio.ctx.outputLatency || 0) + (audio.ctx.baseLatency || 0)) : 0;
+  // Latence de sortie : Safari ne la donne pas toujours (Bluetooth ≈ 150-250 ms) → estimation + réglage manuel
+  const auto = Math.min(0.4, (audio.ctx.outputLatency || 0) + (audio.ctx.baseLatency || 0));
+  const lag = S.headphones ? Math.max(0, Math.min(0.5, (auto || 0.12) + S.adj)) : 0;
   const yOf = (m, h) => h - ((m - lo + 0.5) / (hi - lo + 1)) * h;
   const popCombo = (txt, cls) => { const c = $('#combo'); if (!c) return; c.textContent = txt; c.className = 'combo show ' + cls; setTimeout(() => c && (c.className = 'combo'), 650); };
 
   const draw = () => {
     if (!alive(id)) return;
     raf = requestAnimationFrame(draw);
-    const st = audio.now() - T0;
+    const raw = audio.now() - T0, st = raw - lag; // st : ce que tu entends, raw : horloge audio
     const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
     if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -481,14 +488,14 @@ screens.melody = async (id, mode) => {
       let prev = null;
       for (let k = Math.max(0, frames.length - 140); k < frames.length; k++) {
         const f = frames[k];
-        if (f.midi === null || f.t < st - 1.6) { prev = null; continue; }
-        const near = notes.reduce((a, n) => Math.abs(n.start + n.dur / 2 - f.t) < Math.abs(a.start + a.dur / 2 - f.t) ? n : a, notes[0]);
-        const pt = [px + (f.t - st) * pps, yOf(foldToTarget(f.midi, near.midi), h)];
+        if (f.midi === null || f.t - lag < st - 1.6) { prev = null; continue; }
+        const near = notes.reduce((a, n) => Math.abs(n.start + n.dur / 2 - f.t + lag) < Math.abs(a.start + a.dur / 2 - f.t + lag) ? n : a, notes[0]);
+        const pt = [px + (f.t - lag - st) * pps, yOf(foldToTarget(f.midi, near.midi), h)];
         if (prev) { g.beginPath(); g.moveTo(...prev); g.lineTo(...pt); g.stroke(); }
         prev = pt;
       }
       const last = frames[frames.length - 1];
-      if (last && last.midi !== null && st - last.t < 0.2) {
+      if (last && last.midi !== null && raw - last.t < 0.2) {
         const ref = curNote || notes[Math.min(evalIdx, notes.length - 1)];
         const m = foldToTarget(last.midi, ref.midi), ok = curNote && frameHits(last.midi, curNote.midi);
         g.beginPath(); g.arc(px, yOf(Math.max(lo, Math.min(hi, m)), h), 13, 0, 7);
@@ -504,7 +511,7 @@ screens.melody = async (id, mode) => {
     if (st < 0 && st > -4 * beat) { const k = Math.ceil(-st / beat); cEl.textContent = k; cEl.className = 'count show'; }
     else if (cEl.className !== 'count') cEl.className = 'count';
     // évaluation note par note
-    while (sing && evalIdx < notes.length && st > notes[evalIdx].start + notes[evalIdx].dur + 0.2 + lag) {
+    while (sing && evalIdx < notes.length && raw > notes[evalIdx].start + notes[evalIdx].dur + 0.2 + lag) {
       const r = scoreMelody(frames, [notes[evalIdx]], lag).per[0];
       status[evalIdx] = r.hit ? 'hit' : 'miss';
       if (r.hit) {
@@ -518,7 +525,7 @@ screens.melody = async (id, mode) => {
       }
       evalIdx++;
     }
-    if (!done && st > mel.duration + 0.4 + lag) { done = true; finish(); }
+    if (!done && raw > mel.duration + 0.4 + lag) { done = true; finish(); }
   };
   raf = requestAnimationFrame(draw);
   cleanups.push(() => cancelAnimationFrame(raf));

@@ -216,3 +216,8 @@ footer:empty { padding: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.adj { display: grid; grid-template-columns: 1fr 52px auto 52px; gap: 8px; align-items: center; }
+.adj small { grid-column: 1 / -1; color: var(--mute); font-size: 13px; }
+.adj .btn { padding: 0; font-size: 24px; }
+.adj b { min-width: 4.5em; text-align: center; }
