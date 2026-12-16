@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Chantilly · test de voix</title>
+<meta name="description" content="Teste ta voix en 3 minutes : tessiture, justesse, type de voix probable et un exercice sur mesure. Tout est traité sur ton téléphone.">
+<meta name="theme-color" content="#FFF4E6">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Chantilly">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header id="top" hidden>
+  <button id="quit" class="quit" aria-label="Quitter le test"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></button>
+  <div class="progress"><i id="bar"></i></div>
+</header>
+<main id="screen"></main>
+<footer id="cta"></footer>
+<div id="overlay" hidden></div>
+<noscript>Chantilly a besoin de JavaScript pour t'écouter chanter.</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

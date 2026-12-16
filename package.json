@@ -1,0 +1,1 @@
+{ "name": "chantilly", "private": true, "type": "module", "scripts": { "test": "node tests/pitch.test.mjs && node tests/analysis.test.mjs" } }
