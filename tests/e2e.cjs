@@ -99,7 +99,7 @@ const OUT = process.env.SHOTS || '/tmp';
   await page.waitForTimeout(1800);
   await shot('10-result');
   await page.screenshot({ path: `${OUT}/11-result-full.png`, fullPage: true });
-  const res = await page.evaluate(() => JSON.parse(localStorage.getItem('chantilly.v1.history')).pop());
+  const res = await page.evaluate(() => __app.store.state.tests[__app.store.state.tests.length - 1]);
   console.log('  résultat :', JSON.stringify({ j: res.justesse, p: res.pitchPct, m: res.melodyPct, voice: res.voice, v2: res.voice2, fort: res.strength.title, bosser: res.weakness.title }));
 
   // Réécoute
@@ -118,10 +118,10 @@ const OUT = process.env.SHOTS || '/tmp';
   await shot('12-share');
   await page.click('#close');
 
-  // Refaire le test → accueil avec "dernier résultat"
-  await page.click('#again');
-  await page.waitForSelector('#last');
-  console.log('  refaire : accueil OK, historique disponible');
+  // Vers les leçons → la carte, leçon 1 débloquée
+  await page.click('#lessons');
+  await page.waitForSelector('.node.open');
+  console.log('  carte : leçon 1 débloquée après le test');
 
   console.log(errors.length ? '✘ erreurs : ' + errors.join(' | ') : '✔ aucune erreur JS');
   await browser.close();

@@ -3,6 +3,8 @@ import { noteName, intervalText, estimateVoice, pitchTestNotes, buildMelody, fol
 import { HoldDetector, scoreHeldNote, scoreMelody, summarize, teaseFor, frameHits, ZONE } from './analysis.js';
 import { mascotHTML, setMood, setMouth } from './mascot.js';
 import { confetti, loadHistory, saveResult, saveRec, loadRec, makeCard } from './fx.js';
+import { store } from './store.js';
+import { installCourse } from './lessons-ui.js';
 
 {
 const $ = s => document.querySelector(s);
@@ -17,6 +19,13 @@ const S = {
   headphones: (() => { try { return localStorage.getItem('chantilly.hp') === '1'; } catch { return false; } })(),
   low: null, high: null, notes: [], melody: null, mel: null, wav: null
 };
+
+function setHeadphones(v) {
+  S.headphones = v;
+  try { localStorage.setItem('chantilly.hp', v ? '1' : '0'); } catch {}
+  store.state.settings.headphones = v;
+  store.save();
+}
 
 // ---------- Navigation ----------
 let screenId = 0, cleanups = [];
@@ -102,6 +111,7 @@ const screens = {};
 
 screens.home = () => {
   const hist = loadHistory();
+  const rs = store.state.resume, resumeTest = rs?.kind === 'test' && Date.now() - rs.at < 864e5 ? rs : null;
   show(null, `<div class="home">
     <section class="hero">
       ${mascotHTML('happy', 'lg')}
@@ -114,25 +124,31 @@ screens.home = () => {
       <span><b>Mets des écouteurs</b><small>Je joue des notes pendant que je t'écoute. Avec des écouteurs, je ne m'entends pas moi-même.</small></span>
       <input type="checkbox" id="hp" class="switch" ${S.headphones ? 'checked' : ''} aria-label="J'ai des écouteurs">
     </label>
-    <p class="fine">${ICON.lock} Tout reste sur ton téléphone : aucun son n'est envoyé.</p></div>`,
+    <p class="fine">${ICON.lock} Tout reste sur ton téléphone : aucun son n'est envoyé.</p>
+    ${hist.length ? '' : '<p class="center"><button class="link" id="restore">J\'ai déjà une sauvegarde</button></p>'}</div>`,
     `<button class="btn primary" id="start">C'est parti !</button>
-     ${hist.length ? '<button class="btn ghost" id="last">Voir mon dernier résultat</button>' : ''}`);
-  $('#hp').onchange = e => { S.headphones = e.target.checked; try { localStorage.setItem('chantilly.hp', S.headphones ? '1' : '0'); } catch {} };
+     ${resumeTest ? `<button class="btn ghost" id="resumeTest">Reprendre le test (justesse)</button>` : ''}
+     ${hist.length ? `<button class="btn ghost" id="last">${store.state.profile ? 'Retour à la carte' : 'Voir mon dernier résultat'}</button>` : ''}`);
+  $('#hp').onchange = e => setHeadphones(e.target.checked);
   on('#start', () => askMic());
-  on('#last', () => go('result', hist[hist.length - 1].id));
+  on('#last', () => (store.state.profile ? go('map') : go('result', hist[hist.length - 1].id)));
+  on('#restore', () => course.openMenu(), 'tap');
+  on('#resumeTest', () => askMic(() => { S.low = resumeTest.low; S.high = resumeTest.high; go('pitch'); }));
 };
 
-async function askMic() {
+// next : écran (ou fonction) où aller une fois le micro ouvert
+async function askMic(next = 'check') {
   audio.unlock();       // AudioContext créé pendant le tap : obligatoire sur iOS
   audio.sfx('pop');
   keepAwake();
-  if (audio.ready) return go('check');
+  const proceed = () => (typeof next === 'function' ? next() : go(next));
+  if (audio.ready) return proceed();
   show(0.03, `<div class="center">${mascotHTML('wow', 'lg')}<h2>Autorise le micro</h2><p class="sub">Safari va te demander l'accès au micro : touche « Autoriser ».</p></div>`);
   const r = await audio.openMic();
-  if (r.ok) go('check'); else go('micHelp', r.error);
+  if (r.ok) proceed(); else go('micHelp', r.error, next);
 }
 
-screens.micHelp = (id, err) => {
+screens.micHelp = (id, err, next) => {
   const M = {
     denied: ['Je n\'ai pas accès au micro', `<ol class="steps"><li>Touche <b>aA</b> (ou l'icône à gauche de l'adresse) dans Safari.</li><li><b>Réglages du site web</b> → <b>Micro</b> → <b>Autoriser</b>.</li><li>Reviens ici et touche « Réessayer ».</li></ol><p class="fine">Toujours bloqué ? Réglages de l'iPhone → Apps → Safari → Micro → Autoriser, puis recharge la page.</p>`],
     nomic: ['Aucun micro trouvé', '<p>Ton appareil ne propose pas de micro. Débranche puis rebranche tes écouteurs, ou essaie sans.</p>'],
@@ -142,7 +158,7 @@ screens.micHelp = (id, err) => {
   }[err] || ['Oups', '<p>Le micro n\'a pas démarré.</p>'];
   show(0.03, `<div class="center">${mascotHTML('sad', 'md')}<h2>${M[0]}</h2></div><div class="card">${M[1]}</div>`,
     `<button class="btn primary" id="retry">Réessayer</button><button class="btn ghost" id="reload">Recharger la page</button>`);
-  on('#retry', () => askMic());
+  on('#retry', () => askMic(next));
   on('#reload', () => location.reload());
 };
 
@@ -285,6 +301,8 @@ screens.reveal = () => {
     `<button class="btn primary" id="go">Go, la justesse</button>`);
   audio.sfx('good');
   confetti(60);
+  store.state.resume = { kind: 'test', low, high, at: Date.now() };
+  store.save();
   on('#go', () => go('pitch'));
 };
 
@@ -409,16 +427,17 @@ screens.melodyIntro = () => {
     ${S.headphones ? `<div class="card adj"><span>Décalage écouteurs</span><button class="btn small ghost" id="am" aria-label="Moins">−</button><b id="av">${adjTxt()}</b><button class="btn small ghost" id="ap" aria-label="Plus">+</button><small>Si les notes te semblent arriver trop tard, augmente ; trop tôt, diminue.</small></div>` : ''}
     <div class="card"><b>1.</b> Tu écoutes une fois.<br><b>2.</b> Tu chantes. ${S.headphones ? 'Tu entendras la mélodie dans tes écouteurs.' : 'Sans écouteurs, seul le métronome joue pour que je n\'entende que toi.'}</div>`,
     `<button class="btn primary" id="listen">${ICON.speaker} Écouter d'abord</button><button class="btn ghost" id="skip">Je la connais, je chante</button>`);
-  const bump = d => { S.adj = Math.max(-0.2, Math.min(0.4, Math.round((S.adj + d) * 100) / 100)); try { localStorage.setItem('chantilly.adj', S.adj); } catch {} $('#av').textContent = adjTxt(); };
+  const bump = d => { S.adj = Math.max(-0.2, Math.min(0.4, Math.round((S.adj + d) * 100) / 100)); try { localStorage.setItem('chantilly.adj', S.adj); } catch {} store.state.settings.adj = S.adj; store.save(); $('#av').textContent = adjTxt(); };
   on('#am', () => bump(-0.05), 'tap'); on('#ap', () => bump(0.05), 'tap');
   on('#listen', () => go('melody', 'preview'));
   on('#skip', () => go('melody', 'sing'));
 };
 
-screens.melody = async (id, mode) => {
+// opts (leçons) : {mel, progress, onDone({melody, wav, frames}), sub}
+screens.melody = async (id, mode, opts = null) => {
   const sing = mode === 'sing';
-  const mel = S.mel, notes = mel.notes;
-  show(sing ? 0.78 : 0.7, `
+  const mel = opts ? opts.mel : S.mel, notes = mel.notes;
+  show(opts ? opts.progress : sing ? 0.78 : 0.7, `
     <h2 id="mt">${sing ? 'À toi de chanter !' : 'Écoute la mélodie'}</h2>
     <div class="hw"><canvas id="hw"></canvas><div class="count" id="count"></div><div class="combo" id="combo"></div></div>
     ${buddy(sing ? 'happy' : 'listen', sing ? 'Prêt ? Je compte jusqu\'à 4.' : 'Suis la balle fantôme : c\'est la mélodie.')}`,
@@ -535,12 +554,14 @@ screens.melody = async (id, mode) => {
     if (!sing) {
       say('À toi maintenant ! Même si c\'est faux, chante fort.', 'happy');
       ctaEl.innerHTML = `<button class="btn primary" id="sing">Je chante !</button><button class="btn ghost" id="again">Réécouter</button>`;
-      on('#sing', () => go('melody', 'sing'));
-      on('#again', () => go('melody', 'preview'));
+      on('#sing', () => go('melody', 'sing', opts));
+      on('#again', () => go('melody', 'preview', opts));
       return;
     }
     const rec = audio.stopRecording();
-    S.wav = rec.samples.length ? audio.toWav(rec) : null;
+    const wav = rec.samples.length ? audio.toWav(rec) : null;
+    if (opts) return opts.onDone({ melody: scoreMelody(frames, notes, lag), wav, frames, lag });
+    S.wav = wav;
     S.melody = scoreMelody(frames, notes, lag);
     const m = S.melody;
     $('#mt').textContent = `${m.hits}/${notes.length} notes réussies`;
@@ -618,8 +639,9 @@ screens.result = async (id, existingId) => {
         ${prev && prev.hasRec ? `<button class="btn small ghost" id="pv">${ICON.play} La fois d'avant</button>` : ''}
       </div>
       ${prev ? `<p class="mini cmp">Par rapport à la fois d'avant : justesse ${delta(r.justesse, prev.justesse, ' pts')} · tessiture ${delta(r.span, prev.span, ' demi-tons')}</p>` : '<p class="mini">Refais le test plus tard pour comparer tes progrès.</p>'}
-    </div>`,
-    `<button class="btn primary" id="share">${ICON.share} Partager ma carte</button><button class="btn ghost" id="again">Refaire le test</button>`);
+    </div>
+    <div class="recs"><button class="btn small" id="share">${ICON.share} Partager ma carte</button><button class="btn ghost" id="again">Refaire le test</button></div>`,
+    `<button class="btn primary" id="lessons">${Object.keys(store.state.lessons).length ? 'Retour à la carte' : 'Commencer les leçons'}</button>`);
   if (!existingId) { confetti(140); audio.sfx('fanfare'); }
   // anime le score
   const t0 = performance.now();
@@ -646,7 +668,8 @@ screens.result = async (id, existingId) => {
   player('#me', r.id);
   if (prev) player('#pv', prev.id);
   on('#share', () => share(r));
-  on('#again', () => { S.low = S.high = null; go('home'); });
+  on('#again', () => { S.low = S.high = null; askMic('check'); });
+  on('#lessons', () => go('map'));
 };
 
 async function share(r) {
@@ -665,10 +688,18 @@ async function share(r) {
 }
 
 // Quitter le test
-$('#quit').onclick = () => { audio.ctx && audio.sfx('tap'); go('home'); };
+$('#quit').onclick = () => { audio.ctx && audio.sfx('tap'); go(store.state.profile ? 'map' : 'home'); };
 
 if (isSim) document.documentElement.dataset.sim = '1';
-window.__app = { go, S };
+window.__app = { go, S, store };
 if (isSim) window.__audio = audio;
-go('home');
+const course = installCourse({ screens, go, show, on, say, buddy, liveMascot, askMic, alive, sleep, ICON, S, $, esc, nn, pick, reduced,
+  addCleanup: f => cleanups.push(f), ctaEl, barEl, screenEl, setHeadphones });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+store.init().then(st => {
+  S.headphones = st.settings.headphones;
+  S.adj = st.settings.adj || 0;
+  // Ouverture : la carte si le test est fait, sinon l'accueil
+  go(st.profile ? 'map' : 'home');
+});
 }

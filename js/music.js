@@ -92,6 +92,34 @@ export function buildMelody(low, high, bpm = 96) {
   return { notes, tonic, beat, duration: t, bpm, withDing };
 }
 
+// Au clair de la lune (traditionnel, domaine public) : notes longues, idéal pour le souffle.
+const L1 = [[0, 1], [0, 1], [0, 1], [2, 1], [4, 2], [2, 2], [0, 1], [4, 1], [2, 1], [2, 1], [0, 4]];
+const L3 = [[2, 1], [2, 1], [2, 1], [2, 1], [-3, 2], [-3, 2], [2, 1], [0, 1], [-1, 1], [-3, 1], [-5, 4]];
+const syl = (shape, words) => shape.map(([d, b], i) => [d, b, words[i]]);
+const LUNE = [
+  ...syl(L1, ['Au', 'clair', 'de', 'la', 'lu', 'ne,', 'mon', 'a', 'mi', 'Pier', 'rot']),
+  ...syl(L1, ['Prê', 'te', 'moi', 'ta', 'plu', 'me', 'pour', 'é', 'crire', 'un', 'mot']),
+  ...syl(L3, ['Ma', 'chan', 'delle', 'est', 'mor', 'te,', 'je', 'n\'ai', 'plus', 'de', 'feu']),
+  ...syl(L1, ['Ou', 'vre', 'moi', 'ta', 'por', 'te', 'pour', 'l\'a', 'mour', 'de', 'Dieu'])
+];
+export const SONGS = { lune: { title: 'Au clair de la lune', src: LUNE } };
+
+// Chanson quelconque transposée au centre de la tessiture
+export function buildSong(id, low, high, bpm) {
+  const src = SONGS[id].src;
+  const degs = src.map(x => x[0]);
+  const degLo = Math.min(...degs), degHi = Math.max(...degs);
+  const tonic = Math.round((low + high) / 2 - (degLo + degHi) / 2);
+  const beat = 60 / bpm;
+  let t = 0;
+  const notes = src.map(([deg, beats, lyric]) => {
+    const n = { midi: tonic + deg, start: t, dur: beats * beat, lyric };
+    t += beats * beat;
+    return n;
+  });
+  return { notes, tonic, beat, duration: t, bpm, title: SONGS[id].title };
+}
+
 // Si on est à ~une octave pile de la cible (vraie octave chantée ou erreur de détection),
 // on ramène à l'octave de la cible. Sinon on laisse tel quel.
 export function foldToTarget(midi, target) {

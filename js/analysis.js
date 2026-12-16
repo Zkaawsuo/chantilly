@@ -151,3 +151,80 @@ export function teaseFor(j) {
   if (j >= 35) return 'Tes voisins ont entendu pire. On bosse ça ensemble ?';
   return 'Bon… on part de loin, mais j\'adore les remontadas.';
 }
+
+// ---------- Leçons : tenue d'une note ----------
+// frames [{t (s depuis le « Go »), midi|null}]. On ne mesure que la hauteur dans le temps :
+// durée tenue dans la cible, stabilité, dérive, coupures, départ. Rien sur le souffle lui-même.
+export function scoreHold(frames, target, goal, zone = ZONE) {
+  const v = frames.filter(f => f.midi !== null);
+  if (v.length < 6) return { silent: true, held: 0, goal, score: 0, voicedDur: 0 };
+  const cOf = f => (foldToTarget(f.midi, target) - target) * 100;
+  const onset = v[0].t, end = v[v.length - 1].t, hop = 0.021;
+  let best = 0, runStart = null, lastIn = -9;
+  for (const f of frames) {
+    if (f.midi === null || Math.abs(cOf(f)) > zone) continue;
+    if (f.t - lastIn > 0.25) runStart = f.t;
+    lastIn = f.t;
+    best = Math.max(best, lastIn - runStart + hop);
+  }
+  const body = v.filter(f => f.t >= onset + 0.3);
+  const cs = (body.length >= 5 ? body : v).map(cOf);
+  const voicedDur = end - onset;
+  let drift = 0;
+  if (voicedDur >= 2.5) {
+    const a = v.filter(f => f.t >= onset + 0.3 && f.t <= onset + voicedDur * 0.5).map(cOf);
+    const b = v.filter(f => f.t >= end - voicedDur * 0.25).map(cOf);
+    if (a.length >= 5 && b.length >= 5) drift = median(b) - median(a);
+  }
+  let breaks = 0;
+  for (let i = 1; i < v.length; i++) if (v[i].t - v[i - 1].t > 0.25) breaks++;
+  const spread = mad(cs);
+  const held = Math.min(best, goal + 2);
+  return {
+    silent: false, held, goal, onset, voicedDur, breaks,
+    late: onset > 0.8, bias: median(cs), mad: spread, drift,
+    score: Math.min(1, held / goal) * 0.8 + (spread < 15 ? 0.2 : spread < 30 ? 0.1 : 0)
+  };
+}
+
+const fmtS = s => s.toFixed(1).replace('.', ',') + ' s';
+
+// Conseil précis à partir des erreurs mesurées sur plusieurs tenues
+export function diagnoseHold(reps) {
+  const sung = reps.filter(r => !r.silent);
+  const avg = (a, f) => (a.length ? a.reduce((s, x) => s + f(x), 0) / a.length : 0);
+  const long = sung.filter(r => r.voicedDur >= 2.5);
+  // Un défaut compte dès qu'il apparaît sur au moins une tenue ; son poids grandit avec sa fréquence
+  const down = long.filter(r => r.drift < -25), up = long.filter(r => r.drift > 25);
+  const shortR = sung.filter(r => r.voicedDur < r.goal * 0.75);
+  const fr = (a, b) => (b.length ? a.length / b.length : 0);
+  const sur = (a, b) => (a.length < b.length ? ` (sur ${a.length} tenue${a.length > 1 ? 's' : ''} sur ${b.length})` : '');
+  const bias = sung.length ? median(sung.map(r => r.bias)) : 0;
+  const spread = sung.length ? median(sung.map(r => r.mad)) : 0;
+  const ratio = avg(sung, r => r.held / r.goal);
+  const lateN = sung.filter(r => r.late).length;
+  const breaks = avg(sung, r => r.breaks);
+  const c = [
+    { k: 'silence', s: reps.length - sung.length >= reps.length / 2 ? 3 : 0, title: 'Je t\'entends à peine',
+      text: 'Plusieurs tenues sont passées sans son exploitable. Rapproche le téléphone (20-30 cm) et chante franchement.' },
+    { k: 'court', s: shortR.length ? 1 + 2 * fr(shortR, sung) : 0, title: 'Tu t\'arrêtes trop tôt',
+      text: `Ta voix s'arrête vers ${fmtS(avg(shortR, r => r.voicedDur))}${sur(shortR, sung)}. Inspire par le ventre pendant le décompte, et chante moins fort : le volume vide l'air plus vite.` },
+    { k: 'baisse', s: down.length ? 1.2 + 1.5 * fr(down, long) : 0, title: 'Ta note baisse en fin de tenue',
+      text: `Sur la fin, tu descends de ${Math.round(-median(down.map(r => r.drift)))} cents${sur(down, long)}. Classique quand l'air s'épuise : garde le son « en haut » et coupe un peu avant d'être à bout.` },
+    { k: 'monte', s: up.length ? 1.1 + 1.5 * fr(up, long) : 0, title: 'Ta note monte en fin de tenue',
+      text: `Sur la fin, tu montes de ${Math.round(median(up.map(r => r.drift)))} cents${sur(up, long)}. Souvent de la tension : relâche la mâchoire et les épaules.` },
+    { k: 'bas', s: bias < -30 ? 1.2 + -bias / 100 : 0, title: 'Tu tiens un poil bas',
+      text: `Tu es ${Math.round(-bias)} cents sous la note en moyenne. Réécoute la note de départ et vise légèrement plus haut.` },
+    { k: 'haut', s: bias > 30 ? 1.2 + bias / 100 : 0, title: 'Tu tiens un poil haut',
+      text: `Tu es ${Math.round(bias)} cents au-dessus en moyenne. Laisse la note « se poser », sans pousser.` },
+    { k: 'retard', s: lateN >= Math.max(1, sung.length / 2) ? 1.1 : 0, title: 'Tu pars en retard',
+      text: `Tu démarres ${fmtS(avg(sung, r => r.onset))} après le « Go ». Prends l'air sur le « 1 » du décompte pour attaquer pile au signal.` },
+    { k: 'tremble', s: spread > 25 ? 1 + spread / 100 : 0, title: 'La note tremble',
+      text: `Ta hauteur bouge de ±${Math.round(spread)} cents. Vise un débit d'air régulier, comme si tu soufflais dans une paille.` },
+    { k: 'coupe', s: breaks >= 1 ? 0.9 + breaks / 5 : 0, title: 'Ta voix coupe',
+      text: `${Math.round(breaks)} coupure(s) par tenue en moyenne. Garde le son allumé, même plus doucement, jusqu'au bout.` },
+    { k: 'top', s: 0.5, title: ratio > 0.9 ? 'Tenue solide' : 'Ça vient',
+      text: ratio > 0.9 ? 'Ta note reste dans la cible du début à la fin. La prochaine fois, je rallonge.' : 'Pas de défaut marquant : continue, la durée va venir avec la régularité.' }
+  ];
+  return c.sort((a, b) => b.s - a.s)[0];
+}

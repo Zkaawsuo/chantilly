@@ -1,5 +1,7 @@
 // Confettis, stockage local, carte partageable.
 import { MASCOT_SVG } from './mascot.js';
+import { store } from './store.js';
+import { touchStreak, dayKey } from './course.js';
 
 // ---------- Confettis ----------
 export function confetti(n = 120) {
@@ -31,48 +33,21 @@ export function confetti(n = 120) {
   })(t0);
 }
 
-// ---------- Historique (localStorage) ----------
-const KEY = 'chantilly.v1.history';
-export function loadHistory() {
-  try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; }
-}
+// ---------- Historique et enregistrements : délégués au store (IndexedDB) ----------
+export const loadHistory = () => store.state.tests;
 export function saveResult(r) {
-  const h = loadHistory();
-  h.push(r);
-  try { localStorage.setItem(KEY, JSON.stringify(h.slice(-20))); } catch {}
+  const st = store.state;
+  st.tests.push(r);
+  st.profile = { low: r.low, high: r.high };
+  st.xp += 20;
+  touchStreak(st);
+  st.days[dayKey()] = (st.days[dayKey()] || 0) + 20;
+  if (st.resume?.kind === 'test') st.resume = null;
+  store.save();
+  store.persist();
 }
-
-// ---------- Enregistrements (IndexedDB, 2 derniers) ----------
-function db() {
-  return new Promise((res, rej) => {
-    const q = indexedDB.open('chantilly', 1);
-    q.onupgradeneeded = () => q.result.createObjectStore('rec');
-    q.onsuccess = () => res(q.result);
-    q.onerror = () => rej(q.error);
-  });
-}
-export async function saveRec(id, blob) {
-  try {
-    const d = await db();
-    const tx = d.transaction('rec', 'readwrite'), st = tx.objectStore('rec');
-    // Safari stocke mal les Blob dans certains cas : on stocke l'ArrayBuffer
-    st.put({ buf: await blob.arrayBuffer(), type: blob.type, at: Date.now() }, id);
-    const keys = await new Promise(r => { const k = st.getAllKeys(); k.onsuccess = () => r(k.result); });
-    const keep = new Set(loadHistory().slice(-2).map(x => x.id).concat(id));
-    keys.forEach(k => { if (!keep.has(k)) st.delete(k); });
-    await new Promise(r => (tx.oncomplete = r));
-  } catch (e) { console.warn('saveRec', e); }
-}
-export async function loadRec(id) {
-  try {
-    const d = await db();
-    return await new Promise(res => {
-      const q = d.transaction('rec').objectStore('rec').get(id);
-      q.onsuccess = () => res(q.result ? new Blob([q.result.buf], { type: q.result.type }) : null);
-      q.onerror = () => res(null);
-    });
-  } catch { return null; }
-}
+export const saveRec = (id, blob) => store.saveRec({ id, kind: 'test', label: 'Test de départ', date: Date.now() }, blob);
+export const loadRec = id => store.loadRec(id);
 
 // ---------- Carte de résultat (PNG 1080×1350) ----------
 const svgImage = mood => new Promise(res => {
