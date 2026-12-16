@@ -102,7 +102,34 @@ const LUNE = [
   ...syl(L3, ['Ma', 'chan', 'delle', 'est', 'mor', 'te,', 'je', 'n\'ai', 'plus', 'de', 'feu']),
   ...syl(L1, ['Ou', 'vre', 'moi', 'ta', 'por', 'te', 'pour', 'l\'a', 'mour', 'de', 'Dieu'])
 ];
-export const SONGS = { lune: { title: 'Au clair de la lune', src: LUNE } };
+// Ah ! vous dirai-je, maman (traditionnel, domaine public)
+const M1 = [[0, 1], [0, 1], [7, 1], [7, 1], [9, 1], [9, 1], [7, 2]];
+const M2 = [[5, 1], [5, 1], [4, 1], [4, 1], [2, 1], [2, 1], [0, 2]];
+const M3 = [[7, 1], [7, 1], [5, 1], [5, 1], [4, 1], [4, 1], [2, 2]];
+const MAMAN = [
+  ...syl(M1, ['Ah !', 'vous', 'di', 'rai', 'je,', 'ma', 'man,']),
+  ...syl(M2, ['ce', 'qui', 'cau', 'se', 'mon', 'tour', 'ment ?']),
+  ...syl(M3, ['Pa', 'pa', 'veut', 'que', 'je', 'rai', 'sonne']),
+  ...syl(M3, ['com', 'm\'u', 'ne', 'gran', 'de', 'per', 'sonne,']),
+  ...syl(M1, ['moi', 'je', 'dis', 'que', 'les', 'bon', 'bons']),
+  ...syl(M2, ['va', 'lent', 'mieux', 'que', 'la', 'rai', 'son.'])
+];
+const every = (n, k) => Array.from({ length: n }, (_, i) => [i * k, i * k + k]);
+export const SONGS = {
+  lune: { title: 'Au clair de la lune', src: LUNE, phrases: every(4, 11) },
+  maman: { title: 'Ah ! vous dirai-je, maman', src: MAMAN, phrases: every(6, 7) },
+  frere: { title: 'Frère Jacques', src: FJ, phrases: [[0, 4], [4, 8], [8, 11], [11, 14], [14, 20], [20, 26], [26, 29], [29, 32]] }
+};
+
+// Une ou plusieurs phrases d'une chanson, dans la tonalité de la chanson entière, temps ramenés à 0
+export function songPhrases(id, idx, low, high, bpm) {
+  const full = buildSong(id, low, high, bpm);
+  const ranges = SONGS[id].phrases;
+  const a = ranges[Math.min(...idx)][0], b = ranges[Math.max(...idx)][1];
+  const t0 = full.notes[a].start;
+  const notes = full.notes.slice(a, b).map(n => ({ ...n, start: n.start - t0 }));
+  return { ...full, notes, duration: notes[notes.length - 1].start + notes[notes.length - 1].dur };
+}
 
 // Chanson quelconque transposée au centre de la tessiture
 export function buildSong(id, low, high, bpm) {

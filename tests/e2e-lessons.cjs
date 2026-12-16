@@ -32,58 +32,98 @@ const OUT = process.env.SHOTS || '/tmp';
   await page.waitForTimeout(500);
   await shot('01-map');
 
-  // 2. Leçon 1 : la voix simulée suit le déroulé
-  // tenue 0 : complète ; tenue 1 : s'arrête à mi-chemin ; tenue 2 : baisse à la fin ; ensuite complète
+  // 2. Leçon 1 : 8 exercices variés, la voix simulée suit chaque exercice
+  // Voix : suit la cible (avec la latence compensée). Modes par exercice : 'vib' = vibrato 5,5 Hz ±60 c,
+  // 'cut' = s'arrête à mi-chemin. Pour le rythme, chaque « ta » est détaché.
   await page.click('.node[data-id="souffle-1"]', { force: true });
-  await page.waitForSelector('#demo');
+  await page.waitForSelector('#go');
+  const chips = await page.$$eval('.chip', a => a.map(x => x.textContent));
+  check('intro : types d\'exercices annoncés', chips.length >= 5, chips.join(', '));
   await shot('02-intro');
   await page.click('#go');
-  await page.waitForSelector('#lane');
-  const installVoice = () => page.evaluate(() => {
-    let since = null, last = null;
+  await page.waitForSelector('#stage');
+  const installVoice = (modes) => page.evaluate((modes) => {
     clearInterval(window.__v);
+    let since = null, last = null;
+    window.__seen = window.__seen || [];
     window.__v = setInterval(() => {
-      const h = __app.hold;
-      if (!h || h.phase !== 'sing') { since = null; return __sim.set(null); }
-      if (since === null || last !== h.i) { since = performance.now(); last = h.i; }
-      const t = (performance.now() - since) / 1000;
-      if (h.i === 1 && t > h.goal / 2) return __sim.set(null);
-      if (t > h.goal + 0.4) return __sim.set(null);
-      __sim.set(h.i === 2 && t > h.goal * 0.6 ? h.target - 0.8 * (t - h.goal * 0.6) : h.target + 0.05);
-    }, 10);
-  });
-  await installVoice();
-  await page.waitForFunction(() => __app.hold && __app.hold.i === 0 && __app.hold.phase === 'sing', null, { timeout: 15000 });
-  await page.waitForTimeout(2500);
-  await shot('03-hold');
-  // attend la fin de la 3e tenue (reprise enregistrée à rep 3)
+      const s = __app.step;
+      if (!s || s.phase !== 'sing') { since = null; return __sim.set(null); }
+      if (!window.__seen.includes(s.i + ':' + s.type)) window.__seen.push(s.i + ':' + s.type);
+      const mode = modes[s.i] || 'good';
+      if (s.type === 'hold') {
+        const t = __audio.now() - s.T0;
+        if (t < 0.15 || t > s.goal + 0.3) return __sim.set(null);
+        if (mode === 'cut' && t > s.goal * 0.45) return __sim.set(null);
+        const vib = mode === 'vib' ? 0.6 * Math.sin(2 * Math.PI * 5.5 * t) : 0;
+        return __sim.set(s.targetAt() + 0.05 + vib);
+      }
+      const t = __audio.now() - s.T0 - (s.lag || 0);
+      const n = s.items.find(n => n.role !== 'listen' && t >= n.start && t < n.start + n.dur);
+      if (!n) return __sim.set(null);
+      const u = t - n.start;
+      if (s.type === 'rhythm') return __sim.set(u > 0.015 && u < Math.min(n.dur * 0.7, 0.3) ? n.midi : null);
+      if (n.to === undefined && (u < 0.03 || u > n.dur - 0.05)) return __sim.set(null);
+      __sim.set(n.to !== undefined ? n.midi + (n.to - n.midi) * u / n.dur + 0.1 : n.midi + 0.1);
+    }, 5);
+  }, modes);
+  const modes1 = { 1: 'vib', 4: 'cut' };
+  await installVoice(modes1);
+  const hold0 = (await state()).skill;
+  await page.waitForFunction(() => __app.step && __app.step.i === 0 && __app.step.phase === 'demo', null, { timeout: 15000 });
+  await page.waitForTimeout(1500);
+  await shot('03-siren-demo');
+  await page.waitForFunction(() => __app.step && __app.step.i === 1 && __app.step.phase === 'sing', null, { timeout: 40000 });
+  await page.waitForTimeout(2000);
+  await shot('04-hold');
+  await page.waitForFunction(() => __app.step && __app.step.i === 2 && __app.step.phase === 'sing', null, { timeout: 40000 });
+  await page.waitForTimeout(6000);
+  await shot('05-echo');
   await page.waitForFunction(() => __app.store.state.resume?.rep === 3, null, { timeout: 60000 });
   s = await state();
-  const reps = s.resume.scores.map(r => ({ held: +r.held.toFixed(1), goal: r.goal, drift: Math.round(r.drift || 0) }));
-  console.log('  tenues :', JSON.stringify(reps));
-  check('tenue complète mesurée', reps[0].held >= reps[0].goal);
-  check('tenue coupée à mi-chemin mesurée', reps[1].held < reps[1].goal * 0.7);
-  check('baisse de fin de tenue détectée', reps[2].drift < -25);
-  await shot('04-feedback');
+  const sc = s.resume.scores;
+  console.log('  exercices :', sc.map(r => `${r.type} ${Math.round(r.score * 100)}% [${r.diag.k}] ${r.line}`).join(' | '));
+  check('sirène suivie', sc[0].type === 'siren' && sc[0].score >= 0.7);
+  check('tenue avec vibrato naturel : réussie, vibrato reconnu', sc[1].type === 'hold' && sc[1].score >= 0.8 && /vibrato/.test(sc[1].line), sc[1].line);
+  check('objectif de tenue allongé après réussite', s.skill.holdGoal === (hold0.holdGoal || 3) + 1, `${hold0.holdGoal || 3} s → ${s.skill.holdGoal} s, ±${s.skill.holdZone} c`);
+  check('écho répété juste', sc[2].type === 'echo' && sc[2].score >= 0.7);
 
   // 3. Rechargement en plein milieu → reprise au bon exercice
   await page.reload();
   await page.waitForSelector('#resume', { timeout: 8000 });
   const txt = await page.textContent('.resume');
-  check('après rechargement : « Reprendre » à l\'exercice 4/5', /4\/5/.test(txt), txt.replace(/\s+/g, ' ').trim());
-  await shot('05-resume');
+  check('après rechargement : « Reprendre » à l\'exercice 4/8', /4\/8/.test(txt), txt.replace(/\s+/g, ' ').trim());
+  await shot('06-resume');
   await page.click('#resume');
-  await page.waitForSelector('#lane');
-  await installVoice();
+  await page.waitForSelector('#stage');
+  await installVoice(modes1);
   const filled = await page.evaluate(() => [...document.querySelectorAll('#dots i')].filter(i => i.className && i.className !== 'cur').length);
-  check('les 3 premières tenues sont conservées', filled === 3, `${filled} pastilles remplies`);
+  check('les 3 premiers exercices sont conservés', filled === 3, `${filled} pastilles remplies`);
+  await page.waitForFunction(() => __app.step && __app.step.i === 3 && __app.step.phase === 'sing', null, { timeout: 40000 });
+  await page.waitForTimeout(2500);
+  await shot('07-trill');
+  await page.waitForFunction(() => __app.step && __app.step.i === 5 && __app.step.phase === 'sing', null, { timeout: 60000 });
+  await page.waitForTimeout(4000);
+  await shot('08-rhythm');
+  await page.waitForFunction(() => __app.step && __app.step.i === 7 && __app.step.phase === 'sing', null, { timeout: 60000 });
+  await page.waitForTimeout(4000);
+  await shot('09-phrase');
   await page.waitForSelector('.bigstars', { timeout: 60000 });
   await page.waitForTimeout(1600);
-  await shot('06-end');
+  await shot('10-end');
   s = await state();
   const L = s.lessons['souffle-1'];
-  const adv = await page.textContent('.work .big');
-  check('leçon finie : étoiles, XP, série', L && L.stars >= 1 && s.xp > 0 && s.streak.count === 1 && s.resume === null, `${L && L.stars} étoile(s), ${s.xp} XP, conseil : ${adv}`);
+  const rows = await page.$$eval('.srow', a => a.map(x => x.textContent.replace(/\s+/g, ' ').trim()));
+  console.log('  bilan :\n   ' + rows.join('\n   '));
+  const types = await page.$$eval('.srow span', a => a.map(x => x.textContent));
+  check('jamais deux exercices du même type à la suite', types.length === 8 && types.every((t, k) => !k || t !== types[k - 1]), types.join(' → '));
+  check('la leçon finit par une phrase chantée', /Au clair|phrase|Phrase|chanson/i.test(types[7]), types[7]);
+  check('tenue coupée : objectif relâché', s.skill.holdGoal === (hold0.holdGoal || 3), `${s.skill.holdGoal} s, ±${s.skill.holdZone} c`);
+  const adv = await page.textContent('.work');
+  check('conseil ciblé sur l\'erreur réelle (la tenue coupée)', /Tenue|tenue|court|Court/.test(adv), adv.replace(/\s+/g, ' ').trim().slice(0, 140));
+  check('tenue ratée → pas 3 étoiles', L && L.stars === 2, `${L && L.stars}`);
+  check('leçon finie : étoiles, XP, série', L && L.stars >= 1 && s.xp > 0 && s.streak.count === 1 && s.resume === null, `${L && L.stars} étoile(s), ${s.xp} XP`);
+  check('réécoute de la phrase chantée', !!(await page.$('#playnow')));
   const stars1 = L.stars, xp1 = s.xp;
 
   // 4. Persistance : on retire la copie localStorage, IndexedDB doit suffire
@@ -122,20 +162,14 @@ const OUT = process.env.SHOTS || '/tmp';
   s = await state();
   check('import puis rechargement : progression restaurée', s.lessons['souffle-1']?.stars === stars1 && s.xp === xp1 && s.tests.length === 1);
 
-  // 6. Boss : on débloque et on chante Au clair de la lune juste
-  await page.evaluate(() => { ['souffle-2', 'souffle-3', 'souffle-4'].forEach(id => (__app.store.state.lessons[id] = { stars: 2, best: 0.7, plays: 1, last: Date.now(), lastStars: 2 })); __app.store.state.skill.hold = 8; __app.go('map'); });
+  // 6. Boss : échauffement puis Au clair de la lune en entier
+  await page.evaluate(() => { ['souffle-2', 'souffle-3', 'souffle-4'].forEach(id => (__app.store.state.lessons[id] = { stars: 2, best: 0.7, plays: 1, last: Date.now(), lastStars: 2 })); __app.go('map'); });
   await page.click('.node.boss.open', { force: true });
-  await page.waitForSelector('#sing');
-  await page.click('#sing');
-  await page.evaluate(() => {
-    clearInterval(window.__v);
-    window.__v = setInterval(() => {
-      const s = __app.song; if (!s) return;
-      const t = __audio.now() - s.T0;
-      const n = s.notes.find(n => t >= n.start + 0.03 && t < n.start + n.dur - 0.04);
-      __sim.set(n ? n.midi + 0.1 : null);
-    }, 5);
-  });
+  await page.waitForSelector('#go');
+  await page.click('#go');
+  await page.waitForSelector('#stage');
+  await installVoice({});
+  await page.waitForFunction(() => __app.step && __app.step.type === 'song' && __app.step.phase === 'sing', null, { timeout: 180000 });
   await page.waitForTimeout(14000);
   await shot('08-boss');
   await page.waitForSelector('.bigstars', { timeout: 70000 });
@@ -146,9 +180,9 @@ const OUT = process.env.SHOTS || '/tmp';
   const gainTxt = await page.textContent('.gains');
   check('boss réussi : étoiles + enregistrement gardé', B && B.stars >= 2 && s.recs.some(r => r.kind === 'boss'), `${B && B.stars} étoile(s), ${gainTxt.replace(/\s+/g, ' ').trim()}`);
   check('titre « Unité 1 terminée »', /Unité 1 terminée/.test(await page.textContent('h2')));
-  await page.click('#play');
+  await page.click('#playnow');
   await page.waitForTimeout(400);
-  check('réécoute du passage', /Stop/.test(await page.textContent('#play')));
+  check('réécoute du passage', /Stop/.test(await page.textContent('#playnow')));
   await page.click('#cont');
   await page.waitForSelector('.node');
   await page.waitForTimeout(600);

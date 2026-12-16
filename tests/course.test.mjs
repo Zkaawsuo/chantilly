@@ -1,7 +1,8 @@
 // Progression (déblocage, étoiles, XP, série, adaptation) et scoring des tenues.
 import { PitchTracker, midiToFreq } from '../js/pitch.js';
 import { scoreHold, diagnoseHold } from '../js/analysis.js';
-import { ALL, isUnlocked, nextLesson, completeLesson, starsFor, touchStreak, liveStreak, dayKey, adaptHold, workNotes, lessonById } from '../js/course.js';
+import { ALL, LESSONS, isUnlocked, nextLesson, completeLesson, starsFor, touchStreak, liveStreak, dayKey, workNotes, lessonById, buildStep, holdSkill, updateHoldSkill } from '../js/course.js';
+import { scoreFollow, scoreRhythm, diagnoseMelodic } from '../js/analysis.js';
 import { buildSong } from '../js/music.js';
 
 let fails = 0, passes = 0;
@@ -89,19 +90,73 @@ const base = () => ({ profile: { low: 45, high: 64 }, tests: [{ justesse: 70 }],
   check('notes de travail dans la tessiture', w.low > 45 && w.high < 64 && w.low < w.mid && w.mid < w.high, JSON.stringify(w));
   const narrow = workNotes({ low: 55, high: 59 });
   check('tessiture étroite → notes distinctes et dedans', narrow.low >= 55 && narrow.high <= 61, JSON.stringify(narrow));
-  s.skill.hold = 4;
-  const a = adaptHold(lessonById('souffle-4'), s);
-  check('meilleure tenue 4 s → tenues plafonnées à 7 s', Math.max(...a.reps.map(r => r.goal)) === 7 && a.eased);
-  s.skill.hold = 12; s.lessons['souffle-2'] = { stars: 3, lastStars: 3 };
-  const b = adaptHold(lessonById('souffle-2'), s);
-  check('3 étoiles la dernière fois → +1 s et cible plus étroite', b.reps[0].goal === 6 && b.zone === 40 && b.harder);
-  s.tests = [{ justesse: 30 }];
-  check('justesse du test faible → cible élargie', adaptHold(lessonById('souffle-1'), s).zone === 60);
+  // Tenues : départ à 3 s, cible large, puis ça s'adapte
+  check('tenue de départ : 3 s, cible ±60', holdSkill(s).goal === 3 && holdSkill(s).zone === 60);
+  updateHoldSkill(s, { held: 3.4, goal: 3 }); updateHoldSkill(s, { held: 4.2, goal: 4 });
+  check('2 réussites → 5 s, ±50', holdSkill(s).goal === 5 && holdSkill(s).zone === 50, JSON.stringify(holdSkill(s)));
+  updateHoldSkill(s, { held: 2, goal: 5 });
+  check('échec net → 4 s, ±55', holdSkill(s).goal === 4 && holdSkill(s).zone === 55);
+  updateHoldSkill(s, { held: 3.5, goal: 4 });
+  check('presque (≥60 %) → inchangé', holdSkill(s).goal === 4);
+  updateHoldSkill(s, { silent: true });
+  check('silence → inchangé', holdSkill(s).goal === 4);
+  const fresh = { ...base(), skill: {} };
+  for (let k = 0; k < 30; k++) updateHoldSkill(fresh, { held: 99, goal: holdSkill(fresh).goal });
+  check('plafonds : 15 s et ±25 cents', holdSkill(fresh).goal === 15 && holdSkill(fresh).zone === 25);
 }
 {
   const song = buildSong('lune', 45, 64, 80);
   const lo = Math.min(...song.notes.map(n => n.midi)), hi = Math.max(...song.notes.map(n => n.midi));
   check('Au clair de la lune : 44 notes, dans la tessiture', song.notes.length === 44 && lo >= 45 && hi <= 64, `${lo}–${hi}, ${song.duration.toFixed(0)} s`);
+}
+// Contenu de l'unité 1 : variété, fin chantée, tout dans la tessiture
+for (const l of LESSONS.souffle) {
+  const types = l.steps.map(x => x.type);
+  check(`${l.id} : jamais deux exercices du même type à la suite`, types.every((t, i) => i === 0 || t !== types[i - 1]), types.join(' → '));
+  check(`${l.id} : finit par une chanson`, ['phrase', 'song'].includes(types.at(-1)));
+  check(`${l.id} : au moins 4 types différents`, new Set(types).size >= (l.boss ? 4 : 5));
+  for (const prof of [{ low: 45, high: 64 }, { low: 57, high: 76 }, { low: 52, high: 60 }]) {
+    const st = { profile: prof, skill: {}, lessons: {}, tests: [] };
+    const steps = l.steps.map(x => buildStep(x, st));
+    const ms = steps.flatMap(x => x.items ? x.items.flatMap(n => [n.midi, n.to ?? n.midi]) : [x.midi]);
+    const ok = Math.min(...ms) >= prof.low - 1 && Math.max(...ms) <= prof.high + 1;
+    if (!ok || prof.low === 45) check(`${l.id} : notes dans la tessiture ${prof.low}–${prof.high}`, ok, `${Math.min(...ms)}–${Math.max(...ms)}`);
+  }
+}
+{
+  const st = { profile: { low: 45, high: 64 }, skill: {}, lessons: {}, tests: [] };
+  const ph = buildStep({ type: 'phrase', song: 'lune', idx: [0] }, st);
+  check('phrase : paroles présentes', ph.items.map(n => n.lyric).join(' ').startsWith('Au clair de la lu ne'));
+  // Sirène suivie juste vs pas jusqu'en haut
+  const sir = buildStep({ type: 'siren', span: 'full' }, st), tAt = t => { const it = sir.items.find(n => t >= n.start && t < n.start + n.dur); return it ? it.midi + (it.to - it.midi) * (t - it.start) / it.dur : null; };
+  const fr = [], frLow = [];
+  for (let t = 0; t < sir.duration; t += 0.021) { fr.push({ t, midi: tAt(t) + 0.3 }); frLow.push({ t, midi: Math.min(tAt(t), sir.items[0].to - 6) }); }
+  const fa = scoreFollow(fr, tAt, { from: 0, to: sir.duration }), fb = scoreFollow(frLow, tAt, { from: 0, to: sir.duration });
+  check('sirène suivie → score haut', fa.score > 0.9, fa.score.toFixed(2));
+  check('sirène qui plafonne 6 demi-tons trop bas → « manque le haut »', fb.missingTop > 5 && fb.score < fa.score, `manque ${fb.missingTop.toFixed(1)} dt`);
+  // Rythme : attaques à l'heure / en retard
+  const rh = buildStep({ type: 'rhythm', pattern: 'mix' }, st), sing = rh.items.filter(n => n.role === 'sing');
+  const mk = d => { const f = []; for (let t = sing[0].start - 0.5; t < rh.duration + 0.5; t += 0.021) f.push({ t, midi: sing.some(n => t >= n.start + d && t < n.start + d + n.dur * 0.9) ? 55 : null }); return f; };
+  const on = scoreRhythm(mk(0.02), sing), late = scoreRhythm(mk(0.18), sing);
+  check('rythme à l\'heure → toutes les attaques pile', on.hits === sing.length && on.score > 0.9, `${on.hits}/${sing.length}`);
+  check('rythme 180 ms en retard → retard mesuré', late.meanErr > 0.15 && late.hits === 0, `${Math.round(late.meanErr * 1000)} ms`);
+  // Phrase : baisse en fin de phrase et retard repérés
+  const notes = ph.items, mkP = (fn) => { const f = []; for (let t = -0.3; t < ph.duration + 0.3; t += 0.021) { const n = notes.find(n => t >= n.start && t < n.start + n.dur); f.push({ t, midi: n ? fn(n, t) : null }); } return f; };
+  const last = notes.at(-1);
+  const drop = diagnoseMelodic(mkP((n, t) => n === last && t > n.start + n.dur * 0.55 ? n.midi - 0.6 : n.midi), notes);
+  check('phrase : « tu baisses en fin de phrase »', drop.diag.k === 'finbaisse', `${drop.diag.k}, ${Math.round(drop.endDrift)} c`);
+  const lateP = diagnoseMelodic(mkP((n, t) => { const i = notes.indexOf(n); return t < n.start + 0.3 && i > 0 ? notes[i - 1].midi : n.midi; }), notes);
+  check('phrase : « tu pars en retard »', lateP.diag.k === 'retard', `${lateP.diag.k}, ${Math.round(lateP.late * 1000)} ms`);
+  const good = diagnoseMelodic(mkP(n => n.midi + 0.05), notes);
+  check('phrase juste → rien à signaler', good.diag.k === 'top' && good.res.pct > 0.9);
+}
+// Vibrato : tenu entièrement, pas compté comme instable
+{
+  const vib = scoreHold(hold(T, { dur: 6, cents: t => 55 * Math.sin(2 * Math.PI * 5.5 * t) }), T, 6, 40);
+  check('vibrato 5,5 Hz ±55 c → reconnu, tenue complète malgré une cible ±40', vib.vibrato && vib.held >= 5.8 && vib.mad < 15, `${vib.vibrato && vib.vibrato.rate.toFixed(1)} Hz, tenu ${vib.held.toFixed(1)} s`);
+  check('… pas de conseil « la note bouge »', diagnoseHold([vib, vib]).k === 'top');
+  const wob = scoreHold(hold(T, { dur: 6, cents: t => 45 * Math.sin(t * 9) }), T, 6, 50);
+  check('oscillation lente irrégulière → pas du vibrato', !wob.vibrato && wob.mad > 25);
 }
 console.log(`\n${passes} réussis, ${fails} échoués`);
 process.exit(fails ? 1 : 0);

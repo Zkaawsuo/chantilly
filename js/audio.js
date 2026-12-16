@@ -143,7 +143,8 @@ class Engine {
   // ---------- Synthé ----------
   now() { return this.ctx.currentTime; }
 
-  note(midi, when = 0, dur = 1, vol = 0.35) {
+  // opts.to : glissando jusqu'à cette note ; opts.buzz : vibration rapide (imite un lip trill)
+  note(midi, when = 0, dur = 1, vol = 0.35, opts = {}) {
     const c = this.ctx, t = Math.max(c.currentTime, when || c.currentTime), f = midiToFreq(midi);
     const g = c.createGain();
     g.gain.setValueAtTime(0, t);
@@ -153,10 +154,18 @@ class Engine {
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.15);
     const lp = c.createBiquadFilter();
     lp.type = 'lowpass'; lp.frequency.value = Math.min(9000, f * 7);
-    g.connect(lp).connect(this.master);
+    let head = lp;
+    if (opts.buzz) {
+      const am = c.createGain(), lfo = c.createOscillator(), depth = c.createGain();
+      am.gain.value = 0.55; lfo.frequency.value = 24; depth.gain.value = 0.45;
+      lfo.connect(depth).connect(am.gain); lfo.start(t); lfo.stop(t + dur + 0.2);
+      lp.connect(am); head = am;
+    }
+    g.connect(lp); head.connect(opts.dest || this.master);
     [['triangle', 1, 1], ['sine', 2, 0.25], ['sine', 1, 0.5]].forEach(([type, mul, a]) => {
       const o = c.createOscillator(), og = c.createGain();
-      o.type = type; o.frequency.value = f * mul; og.gain.value = a;
+      o.type = type; o.frequency.setValueAtTime(f * mul, t); og.gain.value = a;
+      if (opts.to !== undefined && opts.to !== null) o.frequency.exponentialRampToValueAtTime(midiToFreq(opts.to) * mul, t + dur);
       o.connect(og).connect(g);
       o.start(t); o.stop(t + dur + 0.2);
     });
@@ -199,17 +208,19 @@ class Engine {
   }
 
   // Clic de métronome non tonal (bruit filtré) : ne trompe pas la détection
-  _tick(t, accent) {
+  bus() { const g = this.ctx.createGain(); g.connect(this.master); return g; }
+
+  _tick(t, accent, dest) {
     const c = this.ctx, len = Math.floor(c.sampleRate * 0.03);
     const buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len / 6));
     const s = c.createBufferSource(), bp = c.createBiquadFilter(), g = c.createGain();
     bp.type = 'bandpass'; bp.frequency.value = accent ? 3200 : 2200; bp.Q.value = 1.2;
     g.gain.value = accent ? 0.5 : 0.3;
-    s.buffer = buf; s.connect(bp).connect(g).connect(this.master);
+    s.buffer = buf; s.connect(bp).connect(g).connect(dest || this.master);
     s.start(t);
   }
-  tickAt(t, accent) { this._tick(t, accent); }
+  tickAt(t, accent, dest) { this._tick(t, accent, dest); }
 
   // ---------- Enregistrement ----------
   startRecording() { this.recording = []; }

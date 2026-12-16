@@ -1,9 +1,9 @@
 // Écrans du parcours : carte, menu, leçons (tenue de note, boss chanson), bilan.
 import { audio, isSim } from './audio.js';
 import { store } from './store.js';
-import { UNITS, LESSONS, ALL, lessonById, isUnlocked, nextLesson, completeLesson, adaptHold, liveStreak, workNotes } from './course.js';
-import { scoreHold, diagnoseHold, ZONE } from './analysis.js';
-import { buildSong, foldToTarget, intervalText } from './music.js';
+import { UNITS, LESSONS, ALL, lessonById, isUnlocked, nextLesson, completeLesson, liveStreak, buildStep, holdSkill, updateHoldSkill, updateMelSkill, TYPE_LABEL } from './course.js';
+import { scoreHold, diagnoseHold, scoreFollow, scoreRhythm, scoreMelody, diagnoseMelodic, ZONE } from './analysis.js';
+import { foldToTarget } from './music.js';
 import { mascotHTML, setMood } from './mascot.js';
 import { confetti } from './fx.js';
 
@@ -72,7 +72,7 @@ export function installCourse(ctx) {
     }, 'tap'));
     on('#menu', () => openMenu(), 'tap');
     on('#hideInstall', () => { st().settings.hideInstall = true; store.save(); $('.install').remove(); }, 'tap');
-    on('#resume', () => askMic(() => (lessonById(rs.id).boss ? go('lessonIntro', rs.id) : go('hold', rs.id, true))));
+    on('#resume', () => askMic(() => go('lesson', rs.id, true)));
     const c = document.querySelector('.node-wrap.cur');
     if (c) setTimeout(() => c.scrollIntoView({ block: 'center', behavior: 'smooth' }), 150);
   };
@@ -132,13 +132,8 @@ export function installCourse(ctx) {
   // ---------- Intro de leçon ----------
   screens.lessonIntro = (sid, id) => {
     const l = lessonById(id), u = unitOf(l), s = st();
-    const rec = s.lessons[l.id];
-    let adapt = '';
-    if (!l.boss) {
-      const a = adaptHold(l, s);
-      const max = Math.max(...a.reps.map(r => r.goal));
-      adapt = `<p class="mini">Adapté à toi : notes autour de <b>${nn(a.reps[0].midi)}</b>, tenues jusqu'à <b>${max} s</b>, cible ±${a.zone} cents.${a.eased ? ' J\'ai raccourci les tenues selon tes derniers essais.' : ''}${a.harder ? ' Tu as eu 3 étoiles : je corse un peu.' : ''}</p>`;
-    }
+    const rec = s.lessons[l.id], h = holdSkill(s);
+    const kinds = l.steps.map(x => TYPE_LABEL[x.type]);
     show(0.02, `
       <div class="lhead" style="--c:${u.color}">
         <p class="kicker">Unité ${u.n} · ${u.title}${l.boss ? ' · Boss' : ''}</p>
@@ -146,115 +141,52 @@ export function installCourse(ctx) {
         <p class="sub">${esc(l.tip)}</p>
         ${rec ? `<p class="mini">Ton record : ${stars(rec.stars, 'sm')}</p>` : ''}
       </div>
-      ${buddy('happy', l.boss ? 'Le boss ! Une vraie chanson, avec des notes longues. Tu es prêt.' : pick(['Aujourd\'hui on muscle la tenue. Zéro pression. Enfin, un peu.', 'Une note, bien droite, le plus longtemps possible. Simple. En théorie.']))}
+      <div class="chips">${kinds.map(k => `<span class="chip">${esc(k)}</span>`).join('')}</div>
+      ${buddy('happy', l.boss ? 'Le boss ! Une échauffe, puis la chanson entière. Tu es prêt.' : pick(['Huit petits exercices, tous différents. Zéro pression. Enfin, un peu.', 'On varie les plaisirs : sirène, écho, rythme… et une vraie chanson pour finir.']))}
       <div class="card">
         <p class="k">Ce que je mesure</p>
-        <p class="mini">${l.boss ? 'Le temps passé sur la bonne note, syllabe par syllabe, et si tes notes longues restent droites jusqu\'au bout.' : 'Combien de temps ta note reste dans la cible, si elle reste droite, et si elle baisse à la fin. Pas ton souffle lui-même : un micro ne peut pas le mesurer.'}</p>
-        ${adapt}
+        <p class="mini">La hauteur de ta voix dans le temps : si tu es sur la note, combien de temps tu la tiens, si tu pars à l'heure. Pas ton souffle ni ton timbre : un micro ne peut pas les juger.</p>
+        <p class="mini">Notes tenues : objectif actuel <b>${h.goal} s</b>, cible ±${h.zone} cents. Ça s'allonge et se resserre quand tu réussis, ça se relâche quand c'est dur. Ton vibrato naturel ne te coûte rien.</p>
       </div>
       <div class="card safe"><b>Garde-fou :</b> si ça gratte, pique ou fait mal, arrête. Une voix fatiguée ne progresse pas.</div>`,
-      l.boss
-        ? `<button class="btn primary" id="go">${ICON.speaker} Écouter d'abord</button><button class="btn ghost" id="sing">Je la connais, je chante</button>`
-        : `<button class="btn primary" id="go">C'est parti !</button><button class="btn ghost" id="demo">${ICON.speaker} Écouter la démo</button>`);
-    if (l.boss) {
-      on('#go', () => askMic(() => go('melody', 'preview', bossOpts(l))));
-      on('#sing', () => askMic(() => go('melody', 'sing', bossOpts(l))));
-      return;
-    }
-    on('#go', () => askMic(() => go('hold', id, false)));
-    on('#demo', () => {
-      audio.unlock();
-      const a = adaptHold(l, st());
-      say('Écoute : une note bien droite, du début à la fin, sans faiblir.', 'sing');
-      audio.note(a.reps[0].midi, audio.now() + 0.05, 3, 0.35);
-      setTimeout(() => say('À toi de faire pareil. Inspire avant !', 'happy'), 3200);
-    });
+      `<button class="btn primary" id="go">C'est parti !</button>`);
+    on('#go', () => askMic(() => go('lesson', id, false)));
   };
 
-  // ---------- Exercice de tenue ----------
-  screens.hold = async (id, lessonId, resume) => {
+  // ---------- Textes des exercices ----------
+  const TXT = {
+    hold: (x) => ['Tiens la note', `Sur « a » ou « o ». Objectif : ${x.goal} s dans la cible (±${x.zone} cents). Ton vibrato naturel est le bienvenu.`],
+    siren: () => ['Sirène', 'Sur « ou » ou « ng », glisse du grave à l\'aigu et retour, sans à-coups. Suis la ligne, ne force pas en haut.'],
+    trill: () => ['Lip trill : brrr', 'Lèvres détendues qui vibrent, un son continu qui suit les notes. Si ça ne vibre pas, fais « vvv » : ça marche aussi.'],
+    echo: () => ['Écoute, puis répète', 'Je joue le motif (en bleu), tu le rechantes juste après (en jaune), sur « la ».'],
+    qr: () => ['Question / réponse', 'Je chante la question (en bleu). Tu réponds avec la phrase en jaune, sur « la ».'],
+    rhythm: () => ['Répète le rythme', 'Écoute (en bleu), puis répète en détachant chaque « ta ». Seul le moment où tu attaques compte, pas la note.'],
+    phrase: (x) => [x.title, 'D\'abord tu écoutes, puis tu chantes avec les paroles.'],
+    song: (x) => [x.title, 'La chanson entière. Écoute-la une fois, puis à toi.']
+  };
+  const TWO_PASS = { siren: 1, trill: 1, phrase: 1, song: 1 };
+
+  // ---------- Leçon : enchaînement d'exercices ----------
+  screens.lesson = async (id, lessonId, resume) => {
     const l = lessonById(lessonId), u = unitOf(l), s = st();
-    const plan = adaptHold(l, s);
-    const N = plan.reps.length;
-    let results = [];
-    let start = 0;
-    if (resume && s.resume?.kind === 'lesson' && s.resume.id === lessonId) {
-      results = s.resume.scores || [];
-      start = results.length;
-      if (s.resume.plan) plan.reps = s.resume.plan;
+    const N = l.steps.length;
+    let results = [], start = 0;
+    if (resume && s.resume?.kind === 'lesson' && s.resume.id === lessonId && Array.isArray(s.resume.scores)) {
+      results = s.resume.scores; start = results.length;
     }
     show(start / N, `
-      <div class="dots" id="dots">${plan.reps.map((_, i) => `<i class="${i < start ? (results[i].held >= results[i].goal ? 'hit' : 'ok') : ''}"></i>`).join('')}</div>
-      <h2 id="ht">Écoute…</h2>
-      <div class="timer"><b id="sec">0,0</b><span id="goal"></span></div>
-      <div class="lane hl"><canvas id="lane"></canvas><span class="lbl up">trop haut</span><span class="lbl dn">trop bas</span><div class="pop" id="pop"></div><div class="count" id="count"></div></div>
-      ${buddy('listen', 'Écoute ta note, puis tiens-la le plus droit possible.')}`,
-      `<div class="found" id="tn"></div><button class="link" id="hurt">Ça gratte ? On arrête là</button>`);
+      <div class="dots" id="dots">${l.steps.map((_, i) => `<i class="${i < start ? dotCls(results[i].score) : ''}"></i>`).join('')}</div>
+      <p class="kicker" id="kind" style="--c:${u.color}"></p>
+      <h2 id="ht"></h2>
+      <p class="sub" id="hs"></p>
+      <div id="stage"></div>
+      ${buddy('happy', 'C\'est parti !')}`,
+      `<div class="found" id="tn"></div><div class="lrow"><button class="link" id="skip" hidden>Passer l'écoute</button><button class="link" id="hurt">Ça gratte ? On arrête là</button></div>`);
     barEl.style.background = u.color;
     addCleanup(() => (barEl.style.background = ''));
     on('#hurt', () => hurt(), 'tap');
-    const lane = $('#lane'), g = lane.getContext('2d');
-    let phase = 'listen', frames = [], target = plan.reps[0].midi, goal = plan.reps[0].goal, t0 = 0, raf;
-    let run = { start: null, lastIn: -9, best: 0 };
-    const zone = plan.zone;
-    const draw = () => {
-      raf = requestAnimationFrame(draw);
-      const dpr = devicePixelRatio || 1, w = lane.clientWidth, h = lane.clientHeight;
-      if (lane.width !== Math.round(w * dpr)) { lane.width = Math.round(w * dpr); lane.height = Math.round(h * dpr); }
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.clearRect(0, 0, w, h);
-      const R = 250, y = c => h / 2 - (Math.max(-R, Math.min(R, c)) / R) * (h / 2 - 14);
-      for (let c = -200; c <= 200; c += 100) { g.fillStyle = c ? '#F1E4D6' : '#E8D8C6'; g.fillRect(0, y(c) - 1, w, 2); }
-      const T = goal + 1.5, x = t => 14 + (Math.max(0, Math.min(T, t)) / T) * (w - 28);
-      const zt = y(zone), zb = y(-zone);
-      g.fillStyle = phase === 'listen' ? 'rgba(20,184,166,.14)' : 'rgba(20,184,166,.22)';
-      g.beginPath(); g.roundRect ? g.roundRect(6, zt, w - 12, zb - zt, 12) : g.rect(6, zt, w - 12, zb - zt); g.fill();
-      // ligne d'arrivée
-      g.fillStyle = '#FFC233'; g.fillRect(x(goal) - 2, 8, 4, h - 16);
-      g.font = '600 12px Fredoka, ui-rounded, sans-serif'; g.fillStyle = '#C78700'; g.textAlign = 'center';
-      g.fillText(`${goal} s`, x(goal), 8 + 4);
-      g.textAlign = 'start';
-      if (phase !== 'sing' && phase !== 'done') return;
-      const now = phase === 'sing' ? audio.now() - t0 : frames.length ? frames[frames.length - 1].t : 0;
-      g.lineWidth = 6; g.lineCap = 'round'; g.lineJoin = 'round';
-      let prev = null;
-      for (const f of frames) {
-        if (f.midi === null) { prev = null; continue; }
-        const c = (foldToTarget(f.midi, target) - target) * 100, pt = [x(f.t), y(c)];
-        if (prev) { g.strokeStyle = Math.abs(c) <= zone ? 'rgba(20,184,166,.6)' : 'rgba(255,90,71,.45)'; g.beginPath(); g.moveTo(...prev); g.lineTo(...pt); g.stroke(); }
-        prev = pt;
-      }
-      const last = frames[frames.length - 1];
-      if (phase === 'sing' && last && last.midi !== null && now - last.t < 0.2) {
-        const c = (foldToTarget(last.midi, target) - target) * 100;
-        g.beginPath(); g.arc(x(now), y(c), 14, 0, 7);
-        g.fillStyle = Math.abs(c) <= zone ? '#14B8A6' : '#FF5A47'; g.fill();
-        g.lineWidth = 4; g.strokeStyle = '#fff'; g.stroke();
-      }
-    };
-    draw();
-    addCleanup(() => cancelAnimationFrame(raf));
     addCleanup(liveMascot('happy'));
     addCleanup(() => (audio.muteInput = false));
-    let lastVoiced = 0, started = false, halfSaid = false;
-    const off = audio.onPitch(p => {
-      if (phase !== 'sing') return;
-      const t = p.t - t0;
-      if (t < 0) return;
-      frames.push({ t, midi: p.midi });
-      if (p.midi !== null) { lastVoiced = t; if (!started && t > 0) started = t; }
-      // tenue en cours dans la cible (même règle que le score : trous de 250 ms tolérés)
-      if (p.midi !== null && Math.abs((foldToTarget(p.midi, target) - target) * 100) <= zone) {
-        if (t - run.lastIn > 0.25) run.start = t;
-        run.lastIn = t;
-        const cur = t - run.start;
-        run.best = Math.max(run.best, cur);
-        $('#sec').textContent = fmt(Math.min(cur, goal + 2));
-        $('.timer').classList.toggle('done', cur >= goal);
-        if (!halfSaid && cur > goal / 2) { halfSaid = true; say(pick(['Tiens bon !', 'Encore un peu…', 'C\'est beau, continue !']), 'sing'); }
-      }
-    });
-    addCleanup(off);
     if (!audio._calibrated) {
       $('#ht').textContent = 'Chut… une seconde';
       say('Je mesure le bruit de la pièce. Ne dis rien !', 'listen');
@@ -262,88 +194,353 @@ export function installCourse(ctx) {
       audio._calibrated = true;
       if (!alive(id)) return;
     }
+    let lastWav = null;
     for (let i = start; i < N; i++) {
       if (!alive(id)) return;
-      ({ midi: target, goal } = plan.reps[i]);
-      if (isSim) window.__app.hold = { target, goal, phase: 'listen', i };
-      frames = []; run = { start: null, lastIn: -9, best: 0 }; started = false; halfSaid = false;
+      const x = buildStep(l.steps[i], st());
+      if (isSim) window.__app.step = { i, type: x.type, phase: 'intro', targetAt: () => null };
       $('#dots').children[i].className = 'cur';
-      $('#tn').innerHTML = `Tenue ${i + 1}/${N} · <b>${nn(target)}</b> · ${goal} s`;
-      $('#goal').textContent = ` / ${goal} s`;
-      $('#sec').textContent = '0,0';
-      $('.timer').classList.remove('done');
       barEl.style.width = `${Math.round((i / N) * 100)}%`;
-      // 1. écoute
-      phase = 'listen'; audio.muteInput = true; setMood('listen', false);
-      $('#ht').innerHTML = `${ICON.speaker} Écoute…`;
-      audio.note(target, audio.now() + 0.05, 1.5, 0.38);
-      await sleep(1700);
-      if (!alive(id)) return;
-      // 2. décompte (on inspire)
-      $('#ht').textContent = 'Inspire…';
-      say(pick(['Inspire par le ventre…', 'On remplit… tranquille…', 'Épaules basses, on inspire…']), 'happy');
-      const cnt = $('#count'), beat = 0.6, tGo = audio.now() + 0.1 + 3 * beat;
-      for (let k = 3; k >= 1; k--) audio.tickAt(tGo - k * beat, k === 3);
-      for (let k = 3; k >= 1; k--) { cnt.textContent = k; cnt.className = 'count show dark'; await sleep(beat * 1000); }
-      cnt.className = 'count';
-      if (!alive(id)) return;
-      // 3. tenue
-      audio.muteInput = false;
-      t0 = tGo; phase = 'sing';
-      if (isSim) window.__app.hold.phase = 'sing';
-      $('#ht').textContent = 'Tiens la note !';
-      await new Promise(res => {
-        const iv = setInterval(() => {
-          const t = audio.now() - t0;
-          const stopped = started && t - lastVoiced > 0.8 && t > 1;
-          if (!alive(id) || t > goal + 1.5 || stopped || (!started && t > 4)) { clearInterval(iv); res(); }
-        }, 50);
-        addCleanup(() => clearInterval(iv));
-      });
-      if (!alive(id)) return;
-      phase = 'done';
-      if (isSim) window.__app.hold.phase = 'done';
-      // 4. retour
-      const r = scoreHold(frames, target, goal, zone);
+      const [ht, hs] = TXT[x.type](x);
+      $('#kind').textContent = `${TYPE_LABEL[x.type]} · ${i + 1}/${N}`;
+      $('#ht').textContent = ht;
+      $('#hs').textContent = hs;
+      const r = x.type === 'hold' ? await runHold(id, x) : await runHighwayStep(id, x);
+      if (!r || !alive(id)) return;
+      if (r.wav) { lastWav = r.wav; delete r.wav; }
+      if (r.recWav) { await store.saveRec({ id: `boss-${Date.now().toString(36)}`, kind: 'boss', lesson: lessonId, label: x.title, date: Date.now() }, r.recWav); delete r.recWav; }
       results.push(r);
-      if (!r.silent) s.skill.hold = Math.max(s.skill.hold || 0, r.held);
-      const ok = r.held >= goal, half = r.held >= goal * 0.6;
-      const cls = r.silent ? 'miss' : ok ? 'hit' : half ? 'ok' : 'miss';
-      $('#dots').children[i].className = cls;
+      $('#dots').children[i].className = dotCls(r.score);
+      audio.sfx(r.silent ? 'miss' : r.score >= 0.85 ? 'perfect' : r.score >= 0.6 ? 'good' : 'meh');
       const pop = $('#pop');
-      pop.textContent = r.silent ? 'Silence radio' : ok ? 'Tenu !' : `${fmt(r.held)} s`;
-      pop.className = 'pop show ' + cls;
-      audio.sfx(r.silent ? 'miss' : ok ? 'perfect' : half ? 'good' : 'meh');
-      const d = diagnoseHold([r]);
-      say(r.silent ? pick(['Allô ? Le micro, c\'est par ici.', 'Tu as tenu… le silence. Bravo ?'])
-        : ok && d.k === 'top' ? pick(['Tenu ! Tes poumons ont signé un CDI.', 'Solide. Même la bouilloire tient moins longtemps.', 'Droit comme un i. Ça m\'agace.'])
-        : d.k === 'baisse' ? 'Ta note s\'est assise à la fin. Debout !'
-        : d.k === 'court' ? pick(['Déjà fini ? On n\'est pas pressés.', 'Ta note a pris sa pause café un peu tôt.'])
-        : d.k === 'retard' ? 'Tu es parti en retard : attaque pile sur le « Go » !'
-        : ok ? `Tenu ! Petit détail : ${d.title.toLowerCase()}.` : `${d.title}. On y retourne.`, cls === 'hit' ? 'party' : r.silent ? 'tease' : 'happy');
-      // reprise : on sauvegarde après chaque tenue
-      s.resume = { kind: 'lesson', id: lessonId, rep: i + 1, total: N, scores: results, plan: plan.reps, at: Date.now() };
+      if (pop) { pop.textContent = r.silent ? 'Silence radio' : r.score >= 0.85 ? 'Super !' : r.score >= 0.6 ? 'Bien !' : r.score >= 0.35 ? 'Pas mal' : 'Aïe'; pop.className = 'pop show ' + dotCls(r.score); }
+      say(react(r), r.silent ? 'tease' : r.score >= 0.85 ? 'party' : r.score >= 0.5 ? 'happy' : 'tease');
+      $('#tn').textContent = r.line;
+      s.resume = { kind: 'lesson', id: lessonId, rep: i + 1, total: N, scores: results, at: Date.now() };
       store.save();
-      await sleep(1900);
-      pop.className = 'pop';
-      if (r.silent && results.slice(-2).every(x => x.silent) && i < N - 1) {
-        say('Je ne t\'entends pas. Rapproche le téléphone et chante franchement !', 'sad');
+      await sleep(2300);
+      if (pop) pop.className = 'pop';
+      $('#tn').textContent = '';
+      if (results.slice(-2).length === 2 && results.slice(-2).every(z => z.silent) && i < N - 1) {
+        say('Je ne t\'entends pas. Rapproche le téléphone (20-30 cm) et chante franchement !', 'sad');
         const btn = document.createElement('button');
-        btn.className = 'btn primary'; btn.id = 'again'; btn.textContent = 'Je reprends';
+        btn.className = 'btn primary'; btn.textContent = 'Je reprends';
         ctaEl.prepend(btn);
         await new Promise(r2 => on(btn, r2));
         btn.remove();
       }
     }
     if (!alive(id)) return;
-    const score = results.reduce((a, r) => a + r.score, 0) / results.length;
-    const advice = diagnoseHold(results);
+    const mean = results.reduce((a, r) => a + r.score, 0) / results.length;
+    // 3 étoiles = aucun exercice raté : un exercice sous 60 % plafonne à 2 étoiles
+    const score = results.some(r => r.score < 0.6) ? Math.min(mean, 0.89) : mean;
+    const worst = results.filter(r => r.diag.k !== 'top').sort((a, b) => b.diag.s - a.diag.s)[0];
+    const advice = worst ? { ...worst.diag, where: TYPE_LABEL[worst.type] } : { k: 'top', title: 'Rien à redire', text: 'Chaque exercice est passé sans défaut marquant. La prochaine leçon va te challenger un peu plus.' };
     const res = completeLesson(s, lessonId, score);
     s.resume = null;
     store.save();
     store.persist();
-    go('lessonEnd', lessonId, { ...res, score, advice, held: Math.max(...results.map(r => r.held)), reps: results.length });
+    go('lessonEnd', lessonId, { ...res, score, advice, steps: results.map(r => ({ type: r.type, score: r.score, line: r.line })), wav: lastWav });
   };
+
+  const dotCls = sc => (sc >= 0.85 ? 'hit' : sc >= 0.5 ? 'ok' : 'miss');
+  function react(r) {
+    if (r.silent) return pick(['Allô ? Le micro, c\'est par ici.', 'Tu chantes en mode avion ?']);
+    const k = r.diag.k;
+    if (k === 'top') return pick(['Nickel. Ça m\'agace un peu, même.', 'Rien à redire !', 'Propre. Très propre.']);
+    if (k === 'baisse' || k === 'finbaisse') return 'Ta note s\'est assise à la fin. Debout !';
+    if (k === 'retard') return 'Tu arrives après la fête : anticipe un poil !';
+    if (k === 'avance') return 'Pas si vite, le temps n\'est pas encore là !';
+    if (k === 'court') return pick(['Déjà fini ? On n\'est pas pressés.', 'Ta note a pris sa pause café un peu tôt.']);
+    if (k === 'casse') return 'Ça a craqué en route. Normal, c\'est le passage : allège le son.';
+    return r.diag.title + '.';
+  }
+
+  // ---------- Note tenue ----------
+  async function runHold(id, x) {
+    const { midi: target, goal, zone } = x;
+    $('#stage').innerHTML = `<div class="timer"><b id="sec">0,0</b><span> / ${goal} s</span></div>
+      <div class="lane hl"><canvas id="lane"></canvas><span class="lbl up">trop haut</span><span class="lbl dn">trop bas</span><div class="pop" id="pop"></div><div class="count" id="count"></div></div>`;
+    $('#tn').innerHTML = `Note : <b>${nn(target)}</b>`;
+    const lane = $('#lane'), g = lane.getContext('2d');
+    let phase = 'listen', frames = [], t0 = 0, raf, run = { start: null, lastIn: -9 }, sm = [], lastVoiced = 0, started = false, halfSaid = false;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      const dpr = devicePixelRatio || 1, w = lane.clientWidth, h = lane.clientHeight;
+      if (!w) return;
+      if (lane.width !== Math.round(w * dpr)) { lane.width = Math.round(w * dpr); lane.height = Math.round(h * dpr); }
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, w, h);
+      const R = Math.max(150, zone * 3.5), y = c => h / 2 - (Math.max(-R, Math.min(R, c)) / R) * (h / 2 - 14);
+      const T = goal + 1.5, xx = t => 14 + (Math.max(0, Math.min(T, t)) / T) * (w - 28);
+      g.fillStyle = 'rgba(20,184,166,.22)';
+      g.beginPath(); g.roundRect ? g.roundRect(6, y(zone), w - 12, y(-zone) - y(zone), 12) : g.rect(6, y(zone), w - 12, y(-zone) - y(zone)); g.fill();
+      g.fillStyle = '#FFC233'; g.fillRect(xx(goal) - 2, 8, 4, h - 16);
+      if (phase !== 'sing' && phase !== 'done') return;
+      const now = phase === 'sing' ? audio.now() - t0 : frames.length ? frames[frames.length - 1].t : 0;
+      g.lineWidth = 6; g.lineCap = 'round'; g.lineJoin = 'round';
+      let prev = null;
+      for (const f of frames) {
+        if (f.midi === null) { prev = null; continue; }
+        const c = (foldToTarget(f.midi, target) - target) * 100, pt = [xx(f.t), y(c)];
+        if (prev) { g.strokeStyle = f.inz ? 'rgba(20,184,166,.6)' : 'rgba(255,90,71,.45)'; g.beginPath(); g.moveTo(...prev); g.lineTo(...pt); g.stroke(); }
+        prev = pt;
+      }
+      const last = frames[frames.length - 1];
+      if (phase === 'sing' && last && last.midi !== null && now - last.t < 0.2) {
+        const c = (foldToTarget(last.midi, target) - target) * 100;
+        g.beginPath(); g.arc(xx(now), y(c), 14, 0, 7);
+        g.fillStyle = last.inz ? '#14B8A6' : '#FF5A47'; g.fill();
+        g.lineWidth = 4; g.strokeStyle = '#fff'; g.stroke();
+      }
+    };
+    draw();
+    addCleanup(() => cancelAnimationFrame(raf));
+    const off = audio.onPitch(p => {
+      if (phase !== 'sing') return;
+      const t = p.t - t0;
+      if (t < 0) return;
+      const f = { t, midi: p.midi, inz: false };
+      if (p.midi !== null) {
+        lastVoiced = t; if (!started) started = t;
+        // Centre de la note sur 0,36 s : un vibrato régulier ne fait pas sortir de la cible
+        sm.push({ t, c: (foldToTarget(p.midi, target) - target) * 100 });
+        while (sm.length && sm[0].t < t - 0.36) sm.shift();
+        const centre = sm.reduce((a, z) => a + z.c, 0) / sm.length;
+        f.inz = Math.abs(centre) <= zone;
+        if (f.inz) {
+          if (t - run.lastIn > 0.25) run.start = t;
+          run.lastIn = t;
+          const cur = t - run.start;
+          $('#sec').textContent = fmt(Math.min(cur, goal + 2));
+          $('.timer').classList.toggle('done', cur >= goal);
+          if (!halfSaid && cur > goal / 2) { halfSaid = true; say(pick(['Tiens bon !', 'Encore un peu…', 'C\'est beau, continue !']), 'sing'); }
+        }
+      } else sm = [];
+      frames.push(f);
+    });
+    addCleanup(off);
+    if (isSim) Object.assign(window.__app.step, { phase: 'listen', targetAt: () => target, goal });
+    audio.muteInput = true; setMood('listen', false);
+    say('Écoute ta note…', 'listen');
+    audio.note(target, audio.now() + 0.05, 1.5, 0.38);
+    await sleep(1700);
+    if (!alive(id)) return null;
+    say(pick(['Inspire par le ventre…', 'On remplit… tranquille…', 'Épaules basses, on inspire…']), 'happy');
+    const cnt = $('#count'), beat = 0.6, tGo = audio.now() + 0.1 + 3 * beat;
+    for (let k = 3; k >= 1; k--) audio.tickAt(tGo - k * beat, k === 3);
+    for (let k = 3; k >= 1; k--) { cnt.textContent = k; cnt.className = 'count show dark'; await sleep(beat * 1000); }
+    cnt.className = 'count';
+    if (!alive(id)) return null;
+    audio.muteInput = false; t0 = tGo; phase = 'sing';
+    if (isSim) Object.assign(window.__app.step, { phase: 'sing', T0: tGo });
+    say('Tiens la note !', 'happy');
+    await new Promise(res => {
+      const iv = setInterval(() => {
+        const t = audio.now() - t0;
+        if (!alive(id) || t > goal + 1.5 || (started && t - lastVoiced > 0.8 && t > 1) || (!started && t > 4)) { clearInterval(iv); res(); }
+      }, 50);
+      addCleanup(() => clearInterval(iv));
+    });
+    if (!alive(id)) return null;
+    phase = 'done';
+    if (isSim) window.__app.step.phase = 'done';
+    const r = scoreHold(frames, target, goal, zone);
+    updateHoldSkill(st(), r);
+    const d = diagnoseHold([r]);
+    const vib = r.vibrato ? ` · vibrato ${fmt(r.vibrato.rate)} Hz` : '';
+    return { type: 'hold', score: r.score, silent: r.silent, diag: d,
+      line: r.silent ? 'Pas de son' : `${fmt(r.held)} s tenues sur ${goal} s${vib}` };
+  }
+
+  // ---------- Exercices sur la piste (sirène, trill, écho, question/réponse, rythme, chanson) ----------
+  function targetAtOf(items) {
+    return t => {
+      const it = items.find(n => t >= n.start && t < n.start + n.dur);
+      if (!it) return null;
+      return it.to !== undefined ? it.midi + (it.to - it.midi) * ((t - it.start) / it.dur) : it.midi;
+    };
+  }
+
+  async function runHighwayStep(id, x) {
+    $('#stage').innerHTML = `<div class="hw ${x.type === 'rhythm' ? 'flat' : ''}"><canvas id="hw"></canvas><div class="count" id="count"></div><div class="combo" id="combo"></div><div class="pop" id="pop"></div></div>`;
+    const glideTxt = x.type === 'siren' ? `de ${nn(x.items[0].midi)} à ${nn(x.items[0].to)}` : '';
+    $('#tn').innerHTML = glideTxt;
+    if (TWO_PASS[x.type]) {
+      const skipped = await pass(id, x, 'demo');
+      if (!alive(id)) return null;
+      if (!skipped) await sleep(400);
+    }
+    const out = await pass(id, x, 'sing');
+    if (!alive(id) || !out) return null;
+    const { frames, lag, wav } = out;
+    const sing = x.items.filter(n => n.role !== 'listen');
+    let r;
+    if (x.type === 'siren' || x.type === 'trill') {
+      const tAt = targetAtOf(x.items);
+      const f = scoreFollow(frames, tAt, { from: 0, to: x.duration, tol: x.type === 'siren' ? 150 : 100, lag });
+      const d = x.type === 'siren' ? [
+        { k: 'silence', s: f.silent ? 3 : 0, title: 'Je n\'ai rien entendu', text: 'Lance la sirène franchement, même doucement : un « ou » continu.' },
+        { k: 'casse', s: f.breaks >= 1 ? 1.2 + f.breaks / 4 : 0, title: 'Ta voix casse en route', text: `${f.breaks} coupure(s). C'est souvent le passage entre voix de poitrine et voix de tête : allège le son en approchant, au lieu de pousser.` },
+        { k: 'haut', s: f.missingTop > 1.5 ? 1 + f.missingTop / 10 : 0, title: 'Tu ne montes pas jusqu\'en haut', text: `Il manquait environ ${Math.round(f.missingTop)} demi-tons. Pas grave : ne force jamais, ça viendra avec la répétition.` },
+        { k: 'suivi', s: f.follow < 0.6 ? 1 + (0.6 - f.follow) : 0, title: 'Ta voix ne suit pas la ligne', text: 'Glisse plus lentement, en continu, en gardant un œil sur la balle.' },
+        { k: 'top', s: 0.3, title: 'Belle sirène', text: 'Continue, sans coupure, de bas en haut.' }
+      ] : [
+        { k: 'silence', s: f.silent ? 3 : 0, title: 'Je n\'ai rien entendu', text: 'Fais vibrer les lèvres en laissant passer le son : « brrr » avec la voix.' },
+        { k: 'coupe', s: f.voicedFrac < 0.6 ? 1.2 + (0.6 - f.voicedFrac) : 0, title: 'Le son coupe', text: 'Si tes lèvres ne vibrent pas, appuie deux doigts sur tes joues, ou remplace par « vvv ». Ce qui compte : un son continu.' },
+        { k: 'suivi', s: f.follow < 0.6 ? 1 + (0.6 - f.follow) : 0, title: 'Les notes du motif', text: 'Le son est là, mais il ne suit pas bien les notes. Écoute le motif une fois de plus, puis vas-y plus doucement.' },
+        { k: 'top', s: 0.3, title: 'Trill nickel', text: 'Son continu et motif suivi.' }
+      ];
+      r = { score: f.score, silent: f.silent, diag: d.sort((a, b) => b.s - a.s)[0],
+        line: f.silent ? 'Pas de son' : `${Math.round(f.follow * 100)} % sur la ligne · son continu ${Math.round(f.voicedFrac * 100)} %` };
+    } else if (x.type === 'rhythm') {
+      const rr = scoreRhythm(frames, sing, lag);
+      const ms = Math.round(rr.meanErr * 1000);
+      const d = [
+        { k: 'silence', s: rr.silent ? 3 : 0, title: 'Je n\'ai rien entendu', text: 'Chante chaque « ta » franchement, bien détaché.' },
+        { k: 'manque', s: rr.missed >= 2 ? 1 + rr.missed / sing.length : 0, title: 'Des entrées manquées', text: `${rr.missed} « ta » sur ${sing.length} ne sont pas arrivés. Compte les temps dans ta tête pendant l'écoute.` },
+        { k: 'retard', s: rr.meanErr > 0.08 ? 1 + rr.meanErr : 0, title: 'Tu pars en retard', text: `Tes attaques arrivent ${ms} ms après le temps. Inspire AVANT le temps, pour attaquer pile dessus.` },
+        { k: 'avance', s: rr.meanErr < -0.08 ? 1 - rr.meanErr : 0, title: 'Tu pars en avance', text: `Tes attaques arrivent ${-ms} ms avant le temps. Attends le clic, ne le devance pas.` },
+        { k: 'irreg', s: rr.spread > 0.07 ? 0.9 + rr.spread : 0, title: 'Attaques irrégulières', text: `Tes attaques varient de ±${Math.round(rr.spread * 1000)} ms. Tape du pied sur le clic pendant que tu chantes.` },
+        { k: 'top', s: 0.3, title: 'Calé sur le temps', text: 'Attaques précises et régulières.' }
+      ];
+      r = { score: rr.score, silent: rr.silent, diag: d.sort((a, b) => b.s - a.s)[0],
+        line: rr.silent ? 'Pas de son' : `${rr.hits}/${sing.length} attaques pile · ${ms >= 0 ? '+' : ''}${ms} ms en moyenne` };
+    } else {
+      const m = diagnoseMelodic(frames, sing, lag);
+      const sc = m.res.pct * Math.min(1, m.res.sungRatio / 0.6);
+      updateMelSkill(st(), sc);
+      r = { score: sc, silent: m.res.sungRatio < 0.1, diag: m.diag, line: `${m.res.hits}/${sing.length} notes justes`,
+        wav: x.type === 'phrase' || x.type === 'song' ? wav : null, recWav: x.record ? wav : null };
+    }
+    r.type = x.type;
+    return r;
+  }
+
+  // Un passage sur la piste. mode 'demo' : tout est joué, micro coupé. mode 'sing' : les notes « écoute » sont jouées,
+  // les notes « à toi » sont chantées (guide audible seulement avec écouteurs). Renvoie {frames, lag, wav} ou true si passé.
+  function pass(id, x, mode) {
+    return new Promise(resolve => {
+      const sing = mode === 'sing', hp = S.headphones;
+      const items = x.items, beat = x.beat || 0.6;
+      const singItems = items.filter(n => n.role !== 'listen');
+      const singFrom = Math.min(...singItems.map(n => n.start));
+      const hasListen = items.some(n => n.role === 'listen');
+      const lead = sing ? (hasListen ? 2 : 4) * beat + (hasListen ? 0.3 : 1.1) : 1.0;
+      audio.unlock();
+      const T0 = audio.now() + lead;
+      const lag = hp ? Math.max(0, Math.min(0.5, (Math.min(0.4, (audio.ctx.outputLatency || 0) + (audio.ctx.baseLatency || 0)) || 0.12) + (S.adj || 0))) : 0;
+      const buzz = x.type === 'trill';
+      const bus = audio.bus(); // tout l'audio du passage : coupé net si on passe ou si on quitte
+      const play = (n, vol) => (x.type === 'rhythm' ? audio.note(n.midi, T0 + n.start, Math.min(0.22, n.dur), vol, { dest: bus }) : audio.note(n.midi, T0 + n.start, n.dur * (n.to !== undefined ? 1 : 0.92), vol, { to: n.to, buzz, dest: bus }));
+      // Audio
+      if (!sing) items.forEach(n => play(n, 0.33));
+      else {
+        items.filter(n => n.role === 'listen').forEach(n => play(n, 0.36));
+        if (hp && x.type !== 'rhythm') singItems.forEach(n => play(n, 0.2));
+        if (!hasListen) audio.note(singItems[0].midi, audio.now() + 0.08, 0.8, 0.33, { dest: bus }); // note de départ
+        const n0 = hasListen ? 2 : 4;
+        for (let k = n0; k >= 1; k--) audio.tickAt(T0 - k * beat, k === n0, bus);
+        if (x.type !== 'siren') for (let t = 0; t < x.duration - 0.01; t += beat) audio.tickAt(T0 + t, false, bus);
+      }
+      // Micro : coupé pendant ce que joue l'app (sinon il entend le haut-parleur)
+      audio.muteInput = true;
+      const unmuteAt = sing ? (hasListen ? T0 + singFrom - 0.12 : audio.now() + 0.95) : Infinity;
+      const frames = [];
+      const off = audio.onPitch(p => {
+        if (sing && audio.muteInput && audio.now() >= unmuteAt) audio.muteInput = false;
+        if (sing && p.t >= T0 + singFrom - 0.3) frames.push({ t: p.t - T0, midi: p.midi });
+      });
+      if (sing && (x.type === 'phrase' || x.type === 'song')) setTimeout(() => alive(id) && audio.startRecording(), Math.max(0, (T0 + singFrom - audio.now() - 0.3) * 1000));
+      const tAt = targetAtOf(items);
+      if (isSim) Object.assign(window.__app.step, { phase: sing ? 'sing' : 'demo', T0, singFrom, lag, targetAt: t => (t >= singFrom ? tAt(t) : null), items });
+      // Écoute passable
+      const skip = $('#skip');
+      let finished = false;
+      const end = (val) => {
+        if (finished) return;
+        finished = true;
+        cancelAnimationFrame(raf); off(); audio.muteInput = false;
+        if (val === true) bus.gain.setTargetAtTime(0, audio.now(), 0.02);
+        skip.hidden = true; skip.onclick = null;
+        const rec = audio.recording ? audio.stopRecording() : null;
+        resolve(val === true ? true : { frames, lag, wav: rec && rec.samples.length ? audio.toWav(rec) : null });
+      };
+      if (!sing) { skip.hidden = false; skip.onclick = () => end(true); }
+      addCleanup(() => end(true));
+      say(sing ? (hasListen ? 'Écoute d\'abord le bleu… puis à toi sur le jaune !' : 'À toi ! Je compte, et c\'est parti.') : 'Écoute et regarde la balle fantôme.', sing ? 'happy' : 'listen');
+      // Dessin
+      const cv = $('#hw'), g = cv.getContext('2d');
+      const ms = items.flatMap(n => [n.midi, n.to ?? n.midi]);
+      const lo = Math.min(...ms) - 2, hi = Math.max(...ms) + 2;
+      const status = items.map(() => null);
+      let raf, evalIdx = 0, combo = 0;
+      const popC = (t, cls) => { const c = $('#combo'); if (!c) return; c.textContent = t; c.className = 'combo show ' + cls; setTimeout(() => c && (c.className = 'combo'), 600); };
+      const draw = () => {
+        if (!alive(id) || finished) return;
+        raf = requestAnimationFrame(draw);
+        const raw = audio.now() - T0, now = raw - lag;
+        const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+        if (!w) return;
+        if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.clearRect(0, 0, w, h);
+        const pps = w / 3.4, px = w * 0.24, rowH = h / (hi - lo + 1), yOf = m => h - ((m - lo + 0.5) / (hi - lo + 1)) * h;
+        for (let m = lo; m <= hi; m++) {
+          g.fillStyle = [0, 2, 4, 5, 7, 9, 11].includes(((m % 12) + 12) % 12) ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.02)';
+          g.fillRect(0, yOf(m) - rowH / 2 + 1, w, rowH - 2);
+        }
+        g.font = '600 13px Fredoka, ui-rounded, sans-serif'; g.textBaseline = 'middle';
+        items.forEach((n, i) => {
+          const x0 = px + (n.start - now) * pps, nw = n.dur * pps;
+          if (x0 > w + 10 || x0 + nw < -10) return;
+          const listen = n.role === 'listen' || !sing;
+          const col = status[i] === 'hit' ? '#14B8A6' : status[i] === 'miss' ? '#6E6787' : listen ? '#7FA8FF' : '#FFC233';
+          if (n.to !== undefined) {
+            g.strokeStyle = col; g.lineWidth = rowH * 0.7; g.lineCap = 'round';
+            g.beginPath(); g.moveTo(x0, yOf(n.midi)); g.lineTo(x0 + nw, yOf(n.to)); g.stroke();
+          } else {
+            const yy = yOf(n.midi);
+            g.fillStyle = col;
+            g.beginPath(); g.roundRect ? g.roundRect(x0, yy - rowH * 0.42, nw - 5, rowH * 0.84, rowH * 0.42) : g.rect(x0, yy - rowH * 0.42, nw - 5, rowH * 0.84); g.fill();
+            if (n.lyric) { g.fillStyle = '#fff'; g.fillText(n.lyric, x0 + 4, yy + rowH * 0.42 + 11); }
+          }
+        });
+        g.fillStyle = '#FF5A47'; g.fillRect(px - 2, 0, 4, h);
+        const tgt = tAt(now);
+        const inSing = sing && now >= singFrom - 0.1;
+        if (!inSing && tgt !== null) {
+          g.globalAlpha = 0.6; g.beginPath(); g.arc(px, yOf(tgt), 12, 0, 7); g.fillStyle = '#fff'; g.fill(); g.globalAlpha = 1;
+        }
+        if (inSing) {
+          const last = frames[frames.length - 1];
+          if (last && last.midi !== null && raw - last.t < 0.2) {
+            const ref = tgt ?? singItems[Math.min(evalIdx, singItems.length - 1)].midi;
+            const m = foldToTarget(last.midi, ref);
+            const ok = tgt !== null && Math.abs(m - tgt) * 100 <= (x.type === 'siren' ? 150 : x.type === 'trill' ? 100 : ZONE);
+            g.beginPath(); g.arc(px, yOf(Math.max(lo, Math.min(hi, m))), 13, 0, 7);
+            g.fillStyle = x.type === 'rhythm' ? '#fff' : ok ? '#14B8A6' : '#FF5A47'; g.fill(); g.lineWidth = 4; g.strokeStyle = '#fff'; g.stroke();
+          }
+          // évaluation au fil de l'eau (notes discrètes)
+          while (x.type !== 'siren' && evalIdx < items.length && raw > items[evalIdx].start + items[evalIdx].dur + 0.2 + lag) {
+            const n = items[evalIdx];
+            if (n.role !== 'listen') {
+              const hit = x.type === 'rhythm' ? scoreRhythm(frames, [n], lag).per[0].hit : scoreMelody(frames, [n], lag).per[0].hit;
+              status[evalIdx] = hit ? 'hit' : 'miss';
+              if (hit) { combo++; if (combo >= 3) popC(x.type === 'rhythm' ? `Pile ×${combo}` : `Combo ×${combo}`, 'hit'); }
+              else combo = 0;
+            }
+            evalIdx++;
+          }
+        }
+        const cEl = $('#count');
+        if (sing && !hasListen && raw < 0 && raw > -4 * beat) { cEl.textContent = Math.ceil(-raw / beat); cEl.className = 'count show'; }
+        else if (cEl && cEl.className !== 'count') cEl.className = 'count';
+        if (raw > x.duration + 0.4 + lag) end();
+      };
+      raf = requestAnimationFrame(draw);
+    });
+  }
 
   function hurt() {
     audio.muteInput = true;
@@ -355,30 +552,6 @@ export function installCourse(ctx) {
       <p class="mini">Ta progression est gardée : tu reprendras au même exercice.</p>
       <button class="btn primary" id="okhurt">Retour à la carte</button></div>`;
     $('#okhurt').onclick = () => { o.hidden = true; go('map'); };
-  }
-
-  // ---------- Boss : chanson ----------
-  function bossOpts(l) {
-    const s = st(), slow = (s.skill.hold ?? 0) < 6;
-    const mel = buildSong(l.song, s.profile.low, s.profile.high, slow ? l.bpm + 8 : l.bpm);
-    return {
-      mel, progress: 0.5,
-      onDone: async ({ melody, wav, frames, lag }) => {
-        const score = melody.pct * Math.min(1, melody.sungRatio / 0.6);
-        // Notes longues traitées comme des tenues : pour le conseil (baisse en fin, coupures…)
-        const longs = mel.notes.filter(n => n.dur >= 1.4).map(n => {
-          const fr = frames.filter(f => f.t >= n.start + lag && f.t < n.start + n.dur + lag + 0.1).map(f => ({ t: f.t - n.start - lag, midi: f.midi }));
-          return scoreHold(fr, n.midi, n.dur * 0.85, ZONE);
-        });
-        let advice = diagnoseHold(longs);
-        if (melody.sungRatio >= 0.5 && melody.pct < 0.5 && ['top', 'court'].includes(advice.k))
-          advice = { k: 'notes', title: 'Les notes elles-mêmes', text: 'Tu tiens, mais souvent à côté de la note. Écoute la mélodie une fois de plus, puis chante-la lentement sur « la ».' };
-        const res = completeLesson(st(), l.id, score);
-        if (wav) await store.saveRec({ id: `boss-${Date.now().toString(36)}`, kind: 'boss', lesson: l.id, label: mel.title, date: Date.now() }, wav);
-        store.save(); store.persist();
-        go('lessonEnd', l.id, { ...res, score, advice, hits: melody.hits, total: mel.notes.length, hasRec: !!wav });
-      }
-    };
   }
 
   // ---------- Bilan ----------
@@ -402,10 +575,11 @@ export function installCourse(ctx) {
       <div class="gains">
         <div class="gain xp">${IC.bolt}<b>+${r.xp} XP</b></div>
         <div class="gain fire ${r.streakUp ? 'up' : ''}">${IC.flame}<b>${liveStreak(s)} jour${liveStreak(s) > 1 ? 's' : ''}</b></div>
-        <div class="gain"><b>${r.total ? `${r.hits}/${r.total}` : `${fmt(r.held)} s`}</b><small>${r.total ? 'notes' : 'meilleure tenue'}</small></div>
+        <div class="gain"><b>${Math.round(r.score * 100)} %</b><small>réussite</small></div>
       </div>
-      <div class="card work"><p class="k">Le conseil de Mimo</p><p class="big">${esc(r.advice.title)}</p><p>${esc(r.advice.text)}</p></div>
-      ${r.hasRec ? `<div class="recs"><button class="btn small" id="play">${ICON.play} Réécouter mon passage</button>${recs.length > 1 ? `<button class="btn small ghost" id="playfirst">${ICON.play} Mon premier passage</button>` : ''}</div>` : ''}`,
+      <div class="card work"><p class="k">Le conseil de Mimo${r.advice.where ? ` · ${esc(r.advice.where)}` : ''}</p><p class="big">${esc(r.advice.title)}</p><p>${esc(r.advice.text)}</p></div>
+      <div class="card"><p class="k">Exercice par exercice</p>${r.steps.map(x => `<div class="srow"><span>${esc(TYPE_LABEL[x.type])}</span><i><b style="width:${Math.round(x.score * 100)}%"></b></i><small>${esc(x.line)}</small></div>`).join('')}</div>
+      ${r.wav || recs.length ? `<div class="recs">${r.wav ? `<button class="btn small" id="playnow">${ICON.play} Réécouter ma chanson</button>` : ''}${recs.length > 1 ? `<button class="btn small ghost" id="playfirst">${ICON.play} Mon premier passage du boss</button>` : ''}</div>` : ''}`,
       pass ? `<button class="btn primary" id="cont">Continuer</button><button class="btn ghost" id="redo">Refaire la leçon</button>`
         : `<button class="btn primary" id="redo">Réessayer</button><button class="btn ghost" id="cont">Retour à la carte</button>`);
     on('#cont', () => go('map'));
@@ -414,13 +588,14 @@ export function installCourse(ctx) {
       const b = $(sel);
       if (b.dataset.on) { audio.stopPlayback(); return; }
       audio.unlock();
-      const blob = await store.loadRec(rec.id);
+      const blob = rec.blob || await store.loadRec(rec.id);
       if (!blob) { b.textContent = 'Enregistrement introuvable'; b.disabled = true; return; }
       const label = b.innerHTML;
       b.dataset.on = '1'; b.innerHTML = `${ICON.stop} Stop`;
       await audio.playBlob(blob, () => { b.innerHTML = label; delete b.dataset.on; });
     }, 'tap');
-    if (recs.length) { player('#play', recs[recs.length - 1]); if (recs.length > 1) player('#playfirst', recs[0]); }
+    if (r.wav) player('#playnow', { blob: r.wav });
+    if (recs.length > 1) player('#playfirst', recs[0]);
     if (pass) { confetti(unitDone && l.boss ? 160 : 90); audio.sfx('fanfare'); } else audio.sfx('meh');
     for (let k = 1; k <= 3; k++) {
       await sleep(380);

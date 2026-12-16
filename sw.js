@@ -1,5 +1,5 @@
 // Service worker : réseau d'abord (toujours la dernière version en ligne), cache en secours (hors ligne).
-const V = 'chantilly-2.0.0';
+const V = 'chantilly-2.1.0';
 const SHELL = ['./', 'index.html', 'css/style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png',
   ...['app', 'audio', 'pitch', 'music', 'analysis', 'mascot', 'fx', 'store', 'course', 'lessons-ui', 'worklet'].map(f => `js/${f}.js`)];
 
